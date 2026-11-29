@@ -27,7 +27,7 @@ import modules.globals
 import modules.metadata
 import modules.ui as ui
 from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
-from modules.utilities import has_image_extension, is_image, is_video, detect_fps, detect_fps_ratio, create_video, extract_frames, get_temp_frame_paths, finalize_output, create_temp, move_temp, clean_temp, normalize_output_path
+from modules.utilities import has_image_extension, is_image, is_video, detect_fps, get_processing_fps_ratio, create_video, extract_frames, get_temp_frame_paths, finalize_output, create_temp, move_temp, clean_temp, normalize_output_path
 
 if HAS_TORCH and 'ROCMExecutionProvider' in modules.globals.execution_providers:
     del torch
@@ -254,10 +254,9 @@ def start() -> None:
     if modules.globals.keep_fps:
         update_status('Detecting fps...')
         fps = detect_fps(modules.globals.target_path)
-        fps_str = detect_fps_ratio(modules.globals.target_path)
     else:
         fps = 30.0
-        fps_str = "30/1"
+    fps_str = get_processing_fps_ratio(modules.globals.target_path)
 
     video_created = False
 

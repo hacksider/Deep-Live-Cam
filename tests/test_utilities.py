@@ -127,8 +127,13 @@ class FinalizeOutputTests(unittest.TestCase):
         self.assertEqual(args[0], "-itsscale")
         self.assertAlmostEqual(float(args[1]), 2.0, places=3)
         self.assertLess(args.index("-itsscale"), args.index("-i"))
-        self.assertIn("-shortest", args)
         self.assertEqual(args[args.index("-t") + 1], "37.9")
+
+    def test_shorter_audio_never_truncates_video(self) -> None:
+        args = self._run(orig=20.0, processed=20.0, keep_audio=True, has_audio=True)
+
+        self.assertNotIn("-shortest", args)
+        self.assertEqual(args[args.index("-t") + 1], "20.0")
 
     def test_matching_duration_is_not_rescaled(self) -> None:
         args = self._run(orig=10.0, processed=10.02, keep_audio=True, has_audio=True)
@@ -140,8 +145,42 @@ class FinalizeOutputTests(unittest.TestCase):
         args = self._run(orig=10.0, processed=10.0, keep_audio=False, has_audio=True)
 
         self.assertNotIn("1:a:0", args)
-        self.assertNotIn("-shortest", args)
         self.assertEqual(args.count("-i"), 1)
+
+
+class DurationAndRateTests(unittest.TestCase):
+    def test_duration_prefers_video_stream(self) -> None:
+        utilities = _load_utilities_module()
+
+        with mock.patch.object(utilities.subprocess, "check_output", return_value="18.96\n") as check:
+            self.assertEqual(utilities.get_video_duration("demo.mp4"), 18.96)
+
+        command = check.call_args_list[0][0][0]
+        self.assertIn("stream=duration", command)
+        self.assertIn("v:0", command)
+
+    def test_duration_falls_back_to_container(self) -> None:
+        utilities = _load_utilities_module()
+
+        with mock.patch.object(utilities.subprocess, "check_output", side_effect=["N/A\n", "37.9\n"]):
+            self.assertEqual(utilities.get_video_duration("demo.mkv"), 37.9)
+
+    def test_processing_rate_is_30_when_fps_not_kept(self) -> None:
+        utilities = _load_utilities_module()
+        fake_modules = types.SimpleNamespace(globals=types.SimpleNamespace(keep_fps=False))
+
+        with mock.patch.object(utilities, "modules", fake_modules), \
+                mock.patch.object(utilities, "detect_fps_ratio") as probe:
+            self.assertEqual(utilities.get_processing_fps_ratio("demo.mp4"), "30/1")
+        probe.assert_not_called()
+
+    def test_processing_rate_is_source_rate_when_fps_kept(self) -> None:
+        utilities = _load_utilities_module()
+        fake_modules = types.SimpleNamespace(globals=types.SimpleNamespace(keep_fps=True))
+
+        with mock.patch.object(utilities, "modules", fake_modules), \
+                mock.patch.object(utilities, "detect_fps_ratio", return_value="25/1"):
+            self.assertEqual(utilities.get_processing_fps_ratio("demo.mp4"), "25/1")
 
 
 if __name__ == "__main__":

@@ -91,18 +91,36 @@ def detect_fps_ratio(target_path: str) -> str:
     return "30/1"
 
 
+def get_processing_fps_ratio(target_path: str) -> str:
+    """Frame rate every extraction and encode for this run must share.
+
+    The source's real rate when keep_fps is on, otherwise 30 fps. The face-map
+    scan and the main run both extract through this, so the numbered frames
+    they produce refer to the same moments in the video.
+    """
+    if modules.globals.keep_fps:
+        return detect_fps_ratio(target_path)
+    return "30/1"
+
+
 def get_video_duration(target_path: str) -> float:
-    """Return the container duration in seconds, or 0.0 if unknown."""
-    command = [
-        "ffprobe", "-v", "error",
-        "-show_entries", "format=duration",
-        "-of", "csv=p=0",
-        target_path,
-    ]
-    try:
-        return float(subprocess.check_output(command, encoding="utf-8").strip())
-    except (subprocess.CalledProcessError, OSError, UnicodeDecodeError, ValueError):
-        return 0.0
+    """Return the video track's duration in seconds, or 0.0 if unknown.
+
+    Uses the video stream's own duration rather than the container's, which
+    follows whichever track is longest (often the audio). Falls back to the
+    container duration for formats that don't store a per-stream duration.
+    """
+    for entries, stream in (("stream=duration", ["-select_streams", "v:0"]),
+                            ("format=duration", [])):
+        command = ["ffprobe", "-v", "error", *stream,
+                   "-show_entries", entries, "-of", "csv=p=0", target_path]
+        try:
+            value = float(subprocess.check_output(command, encoding="utf-8").strip())
+            if value > 0:
+                return value
+        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError, ValueError):
+            continue
+    return 0.0
 
 
 def has_audio_stream(target_path: str) -> bool:
@@ -127,7 +145,7 @@ def extract_frames(target_path: str, fps_str: str = None) -> None:
     original duration and stays in sync with the audio.
     """
     temp_directory_path = get_temp_directory_path(target_path)
-    target_fps = fps_str if fps_str else detect_fps_ratio(target_path)
+    target_fps = fps_str if fps_str else get_processing_fps_ratio(target_path)
     run_ffmpeg(
         [
             "-i", target_path,
@@ -260,10 +278,12 @@ def restore_audio(target_path: str, output_path: str) -> None:
 def finalize_output(target_path: str, output_path: str) -> None:
     """Write the final output with correct timing, muxing audio if wanted.
 
-    If the processed video's duration differs from the original by more than
-    0.5%, its timestamps are rescaled with -itsscale (stream copy, no
-    re-encode) so it plays at the original speed. The result is then capped
-    at the original duration, with -shortest, so audio and video end together.
+    Durations are the video tracks' own, so a longer or shorter audio track
+    can't skew the correction. If the processed video's duration differs from
+    the original's by more than 0.5%, its timestamps are rescaled with
+    -itsscale (stream copy, no re-encode) so it plays at the original speed.
+    The output is capped at the original video duration: longer audio is
+    trimmed to it, shorter audio just ends early and never cuts the video.
     """
     temp_output_path = get_temp_output_path(target_path)
     if not os.path.isfile(temp_output_path):
@@ -299,8 +319,6 @@ def finalize_output(target_path: str, output_path: str) -> None:
         args += ["-c:a", "copy"]
     if orig_duration > 0:
         args += ["-t", str(orig_duration)]
-    if use_audio:
-        args += ["-shortest"]
     args += ["-avoid_negative_ts", "make_zero", "-y", output_path]
 
     if not run_ffmpeg(args):

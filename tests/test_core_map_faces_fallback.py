@@ -56,7 +56,7 @@ def _patched_core_import_stubs(calls, pipe_result=False):
             is_image=lambda _path: False,
             is_video=lambda _path: True,
             detect_fps=lambda _path: 24.0,
-            detect_fps_ratio=lambda _path: "24/1",
+            get_processing_fps_ratio=lambda _path: "30/1",
             create_video=lambda target_path, fps, fps_str=None: calls.append(
                 ("create_video", target_path, fps)
             )
