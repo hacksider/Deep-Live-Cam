@@ -111,6 +111,19 @@ class NormalizeOutputPathTests(unittest.TestCase):
             with open(taken, "rb") as handle:
                 self.assertEqual(handle.read(), b"existing")
 
+    def test_missing_output_reserves_name_for_concurrent_runs(self) -> None:
+        utilities = _load_utilities_module()
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = utilities.os.path.join(directory, "target.mp4")
+
+            first = utilities.normalize_output_path("source.jpg", target, None)
+            second = utilities.normalize_output_path("source.jpg", target, None)
+
+            self.assertEqual(first, utilities.os.path.join(directory, "source-target.mp4"))
+            self.assertEqual(second, utilities.os.path.join(directory, "source-target-1.mp4"))
+            self.assertTrue(utilities.os.path.isfile(first))
+
     def test_output_directory_gets_generated_name(self) -> None:
         utilities = _load_utilities_module()
 

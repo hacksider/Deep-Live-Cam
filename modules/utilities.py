@@ -234,12 +234,21 @@ def get_temp_output_path(target_path: str) -> str:
 
 
 def _unused_path(path: str) -> str:
+    # Reserve the name by creating it with O_EXCL, so two runs started at the
+    # same time can't both pick the same free name.
     base, extension = os.path.splitext(path)
     index = 1
-    while os.path.exists(path):
-        path = f"{base}-{index}{extension}"
-        index += 1
-    return path
+    while True:
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return path
+        except FileExistsError:
+            path = f"{base}-{index}{extension}"
+            index += 1
+        except OSError:
+            # The directory can't be written to (or doesn't exist): nothing to
+            # reserve, and the later write reports the real error.
+            return path
 
 
 def normalize_output_path(source_path: str, target_path: str, output_path: str) -> Any:
