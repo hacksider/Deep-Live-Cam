@@ -115,7 +115,7 @@ def process_video(source_path: str, frame_paths: list[str], process_frames: Call
         multi_process_frame(source_path, frame_paths, process_frames, progress)
 
 
-def process_video_in_memory(source_path: str, target_path: str, fps: float) -> bool:
+def process_video_in_memory(source_path: str, target_path: str, fps: float, fps_str: str = None) -> bool:
     """Process video frames in-memory using FFmpeg pipes, eliminating disk I/O.
 
     Reads raw frames from the source video via an FFmpeg decoder pipe, runs each
@@ -129,6 +129,7 @@ def process_video_in_memory(source_path: str, target_path: str, fps: float) -> b
     from modules import imread_unicode
     from modules.face_analyser import get_one_face
     from modules.utilities import (
+        detect_fps_ratio,
         get_video_dimensions,
         estimate_frame_count,
         get_temp_output_path,
@@ -240,7 +241,7 @@ def process_video_in_memory(source_path: str, target_path: str, fps: float) -> b
                     fp.PREVIOUS_FRAME_RESULT = None
 
         success = _run_pipe_pipeline(
-            target_path, temp_output_path, fps,
+            target_path, temp_output_path, fps, fps_str or detect_fps_ratio(target_path),
             source_face, frame_processors,
             width, height, frame_size, total_frames,
             enc, enc_opts,
@@ -259,6 +260,7 @@ def _run_pipe_pipeline(
     target_path: str,
     temp_output_path: str,
     fps: float,
+    fps_str: str,
     source_face: Any,
     frame_processors: List[Any],
     width: int,
@@ -271,10 +273,13 @@ def _run_pipe_pipeline(
     """Run the FFmpeg-pipe read → process → encode pipeline once."""
 
     # --- Reader: decode source video to raw BGR24 on stdout ---
+    # The fps filter resamples variable-frame-rate sources to a constant rate
+    # matching the writer's -r, so the output keeps the original duration.
     reader_cmd = [
         'ffmpeg', '-hide_banner',
         '-hwaccel', 'auto',
         '-i', target_path,
+        '-vf', f'fps={fps_str}',
         '-f', 'rawvideo',
         '-pix_fmt', 'bgr24',
         '-v', 'error',
@@ -287,7 +292,7 @@ def _run_pipe_pipeline(
         '-f', 'rawvideo',
         '-pix_fmt', 'bgr24',
         '-s', f'{width}x{height}',
-        '-r', str(fps),
+        '-r', fps_str,
         '-i', '-',
         '-c:v', encoder,
     ]
