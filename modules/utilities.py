@@ -39,6 +39,9 @@ def run_ffmpeg(args: List[str]) -> bool:
 
 
 def detect_fps(target_path: str) -> float:
+    # avg_frame_rate, not r_frame_rate: for variable-frame-rate sources (phone
+    # and screen recordings) r_frame_rate is the container's declared maximum,
+    # often 2x the real rate, which made the output play at double speed.
     command = [
         "ffprobe",
         "-v",
@@ -46,7 +49,7 @@ def detect_fps(target_path: str) -> float:
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=r_frame_rate",
+        "stream=avg_frame_rate",
         "-of",
         "default=noprint_wrappers=1:nokey=1",
         target_path,
@@ -66,23 +69,139 @@ def detect_fps(target_path: str) -> float:
     return 30.0
 
 
-def extract_frames(target_path: str) -> None:
-    """Extract frames with hardware acceleration and optimized settings."""
+def detect_fps_ratio(target_path: str) -> str:
+    """Return the real frame rate as an exact fraction string, e.g. "30000/1001".
+
+    Passed straight to ffmpeg so timestamps use the exact rate instead of a
+    rounded float, which drifts on long videos.
+    """
+    command = [
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=avg_frame_rate",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        target_path,
+    ]
+    try:
+        ratio = subprocess.check_output(command, encoding="utf-8").strip()
+        numerator, denominator = map(int, ratio.split("/"))
+        if numerator > 0 and denominator > 0:
+            return f"{numerator}/{denominator}"
+    except (subprocess.CalledProcessError, OSError, UnicodeDecodeError, ValueError):
+        pass
+    return "30/1"
+
+
+def get_processing_fps_ratio(target_path: str) -> str:
+    """Frame rate every extraction and encode for this run must share.
+
+    The source's real rate when keep_fps is on, otherwise 30 fps. The face-map
+    scan and the main run both extract through this, so the numbered frames
+    they produce refer to the same moments in the video.
+    """
+    if modules.globals.keep_fps:
+        return detect_fps_ratio(target_path)
+    return "30/1"
+
+
+def get_video_duration(target_path: str) -> float:
+    """Return the video track's duration in seconds, or 0.0 if unknown.
+
+    Never falls back to the container duration: that follows the longest
+    track, so extra audio would be mistaken for video and the timing
+    correction would stretch the video to match it. Tries, in order, the
+    stream's duration field, its DURATION tag (written by Matroska muxers),
+    and the span of the stream's own packet timestamps.
+    """
+    def probe(*args: str) -> str:
+        command = ["ffprobe", "-v", "error", "-select_streams", "v:0", *args, target_path]
+        try:
+            return subprocess.check_output(command, encoding="utf-8").strip()
+        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError):
+            return ""
+
+    for value in (
+        probe("-show_entries", "stream=duration", "-of", "csv=p=0"),
+        _parse_hms(probe("-show_entries", "stream_tags=DURATION", "-of", "csv=p=0")),
+    ):
+        try:
+            seconds = float(value)
+            if seconds > 0:
+                return seconds
+        except (TypeError, ValueError):
+            pass
+
+    first = last = None
+    for line in probe("-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0").splitlines():
+        fields = line.split(",")
+        try:
+            pts = float(fields[0])
+        except (ValueError, IndexError):
+            continue
+        try:
+            length = float(fields[1])
+        except (ValueError, IndexError):
+            length = 0.0
+        first = pts if first is None else min(first, pts)
+        last = pts + length if last is None else max(last, pts + length)
+    if first is not None and last is not None and last > first:
+        return last - first
+    return 0.0
+
+
+def _parse_hms(value: str):
+    """Convert an "HH:MM:SS.fraction" tag value to seconds, or return None."""
+    try:
+        hours, minutes, seconds = value.strip().split(":")
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    except (AttributeError, ValueError):
+        return None
+
+
+def get_stream_start_time(target_path: str, stream: str) -> float:
+    """Return the start time in seconds of the first stream of a type ("v" or "a").
+
+    Negative values (e.g. AAC encoder priming) are treated as 0, since players
+    discard those samples rather than play them before the video.
+    """
+    command = [
+        "ffprobe", "-v", "error",
+        "-select_streams", f"{stream}:0",
+        "-show_entries", "stream=start_time",
+        "-of", "csv=p=0",
+        target_path,
+    ]
+    try:
+        return max(0.0, float(subprocess.check_output(command, encoding="utf-8").strip()))
+    except (subprocess.CalledProcessError, OSError, UnicodeDecodeError, ValueError):
+        return 0.0
+
+
+def extract_frames(target_path: str, fps_str: str = None) -> None:
+    """Extract frames as a constant-frame-rate image sequence.
+
+    The fps filter resamples variable-frame-rate sources to a constant rate,
+    so the "%04d.png" sequence encoded later at that same rate keeps the
+    original duration and stays in sync with the audio.
+    """
     temp_directory_path = get_temp_directory_path(target_path)
-    
-    # Write a contiguous image sequence so the later "%04d.png" input pattern
-    # used during encoding can consume every frame reliably.
+    target_fps = fps_str if fps_str else get_processing_fps_ratio(target_path)
+    # A previous run (e.g. with keep_frames on) can leave more numbered PNGs
+    # than this extraction writes; they would be picked up and encoded too.
+    for stale_frame in get_temp_frame_paths(target_path):
+        os.remove(stale_frame)
     run_ffmpeg(
         [
             "-i", target_path,
-            "-vf", "format=rgb24",  # Use video filter for format conversion (faster)
-            "-vsync", "0",  # Prevent frame duplication
+            "-vf", f"fps={target_fps},format=rgb24",
+            # Without this, a video track that starts after the audio is
+            # padded with copies of its first frame back to time 0.
+            "-vsync", "0",
             os.path.join(temp_directory_path, "%04d.png"),
         ]
     )
 
 
-def create_video(target_path: str, fps: float = 30.0) -> bool:
+def create_video(target_path: str, fps: float = 30.0, fps_str: str = None) -> bool:
     """Create video with hardware-accelerated encoding and optimized settings."""
     temp_output_path = get_temp_output_path(target_path)
     temp_directory_path = get_temp_directory_path(target_path)
@@ -153,9 +272,11 @@ def create_video(target_path: str, fps: float = 30.0) -> bool:
                 "-cpu-used", "2",  # Speed vs quality (0-5, lower=slower/better)
             ]
     
+    r_value = fps_str if fps_str else str(fps)
+
     # Build ffmpeg command
     ffmpeg_args = [
-        "-r", str(fps),
+        "-r", r_value,
         "-i", os.path.join(temp_directory_path, "%04d.png"),
         "-c:v", encoder,
     ]
@@ -180,7 +301,7 @@ def create_video(target_path: str, fps: float = 30.0) -> bool:
         print(f"Hardware encoding with {encoder} failed, falling back to software encoding...")
         fallback_encoder = 'libx264' if 'h264' in encoder else 'libx265'
         ffmpeg_args_fallback = [
-            "-r", str(fps),
+            "-r", r_value,
             "-i", os.path.join(temp_directory_path, "%04d.png"),
             "-c:v", fallback_encoder,
             "-preset", "medium",
@@ -196,25 +317,100 @@ def create_video(target_path: str, fps: float = 30.0) -> bool:
 
 
 def restore_audio(target_path: str, output_path: str) -> None:
+    """Kept for compatibility; finalize_output also corrects timing."""
+    finalize_output(target_path, output_path)
+
+
+# Audio codec to convert to when the source audio can't be copied into the
+# output container as-is (e.g. pcm_mulaw into MP4).
+_AUDIO_FALLBACK_CODECS = {".webm": "libopus", ".ogg": "libopus"}
+_AUDIO_FALLBACK_DEFAULT = "aac"
+
+
+def finalize_output(target_path: str, output_path: str) -> bool:
+    """Write the final output with correct timing, adding the source audio if kept.
+
+    - Timing: if the processed video's duration differs from the original
+      video track's by more than 0.5%, its timestamps are rescaled with
+      -itsscale (stream copy, no re-encode). If the original duration is
+      unknown, no rescaling is done.
+    - Start offset: the processed video starts at 0, so it is shifted by the
+      source's video start relative to its audio, keeping lip sync when the
+      tracks start at different times.
+    - Length: the output ends where the source video ends; longer audio is
+      trimmed there and shorter audio simply ends early.
+    - Audio: copied when possible, otherwise converted to a codec the output
+      container accepts.
+
+    Returns True when the output was written as requested. If the audio
+    could not be added either way, the video is still written without it and
+    False is returned so the caller can report the problem.
+    """
     temp_output_path = get_temp_output_path(target_path)
-    done = run_ffmpeg(
-        [
-            "-i",
-            temp_output_path,
-            "-i",
-            target_path,
-            "-c:v",
-            "copy",
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-y",
-            output_path,
-        ]
-    )
-    if not done:
-        move_temp(target_path, output_path)
+    if not os.path.isfile(temp_output_path):
+        return False
+
+    orig_duration = get_video_duration(target_path)
+    proc_duration = get_video_duration(temp_output_path)
+    want_audio = bool(modules.globals.keep_audio)
+
+    pts_scale = 1.0
+    if orig_duration > 0 and proc_duration > 0:
+        ratio = orig_duration / proc_duration
+        if abs(ratio - 1.0) > 0.005:
+            pts_scale = ratio
+            print(
+                f"[DLC] finalize_output: duration mismatch "
+                f"(processed={proc_duration:.3f}s original={orig_duration:.3f}s), "
+                f"rescaling timestamps by {pts_scale:.6f}"
+            )
+
+    video_start = get_stream_start_time(target_path, "v")
+    audio_start = get_stream_start_time(target_path, "a") if want_audio else video_start
+    timeline_start = min(video_start, audio_start)
+    video_offset = video_start - timeline_start
+    audio_offset = audio_start - timeline_start
+
+    def build_args(audio_codec):
+        # -itsscale / -itsoffset must come before the -i they apply to.
+        args = []
+        if pts_scale != 1.0:
+            args += ["-itsscale", str(pts_scale)]
+        if video_offset > 0:
+            # FFmpeg applies -itsoffset before -itsscale, so pre-divide the
+            # offset to land the video at video_offset after scaling.
+            args += ["-itsoffset", str(video_offset / pts_scale)]
+        args += ["-i", temp_output_path]
+        if audio_codec:
+            if audio_offset > 0:
+                args += ["-itsoffset", str(audio_offset)]
+            args += ["-i", target_path]
+        args += ["-map", "0:v:0"]
+        if audio_codec:
+            # Trailing "?" makes the map optional, so a source without audio
+            # (or one ffprobe couldn't read) never fails the mux.
+            args += ["-map", "1:a:0?", "-c:a", audio_codec]
+        args += ["-c:v", "copy"]
+        if orig_duration > 0:
+            args += ["-t", str(video_offset + orig_duration)]
+        args += ["-y", output_path]
+        return args
+
+    if want_audio:
+        extension = os.path.splitext(output_path)[1].lower()
+        fallback = _AUDIO_FALLBACK_CODECS.get(extension, _AUDIO_FALLBACK_DEFAULT)
+        for codec in ("copy", fallback):
+            if run_ffmpeg(build_args(codec)):
+                return True
+        print(
+            "[DLC] finalize_output: could not add the source audio to "
+            f"{output_path}; writing the video without audio."
+        )
+
+    if run_ffmpeg(build_args(None)):
+        return not want_audio
+    move_temp(target_path, output_path)
+    return False
 
 
 def get_temp_frame_paths(target_path: str) -> List[str]:
