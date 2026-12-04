@@ -280,6 +280,8 @@ def _run_pipe_pipeline(
         '-hwaccel', 'auto',
         '-i', target_path,
         '-vf', f'fps={fps_str}',
+        # Don't pad a late-starting video track with copies of its first frame.
+        '-vsync', '0',
         '-f', 'rawvideo',
         '-pix_fmt', 'bgr24',
         '-v', 'error',
