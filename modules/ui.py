@@ -1135,8 +1135,14 @@ class PreviewWindow(QWidget):
             return
         update_status("Processing...")
         temp_frame = get_video_frame(modules.globals.target_path, frame_number)
-        if modules.globals.nsfw_filter and check_and_ignore_nsfw(temp_frame):
-            return
+        if modules.globals.nsfw_filter:
+            # get_video_frame returns RGB when Color Correction is on, but the
+            # predictor expects BGR like every other frame in the pipeline.
+            nsfw_frame = temp_frame
+            if modules.globals.color_correction and temp_frame is not None:
+                nsfw_frame = gpu_cvt_color(temp_frame, cv2.COLOR_RGB2BGR)
+            if check_and_ignore_nsfw(nsfw_frame):
+                return
         source_frame = imread_unicode(modules.globals.source_path)
         if source_frame is None:
             update_status(
