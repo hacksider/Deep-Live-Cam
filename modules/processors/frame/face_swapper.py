@@ -271,7 +271,10 @@ def get_face_swapper() -> Any:
                             "CoreMLExecutionProvider",
                             {
                                 "ModelFormat": "MLProgram",
-                                "MLComputeUnits": "ALL",  # Use Neural Engine + GPU + CPU
+                                # GPU only: macOS camera video effects use the
+                                # Neural Engine, and sharing it with them more
+                                # than doubles swap time while the webcam is on.
+                                "MLComputeUnits": "CPUAndGPU",
                                 "SpecializationStrategy": "FastPrediction",
                                 "AllowLowPrecisionAccumulationOnGPU": 1,
                                 "EnableOnSubgraphs": 1,
