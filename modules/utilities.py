@@ -326,33 +326,33 @@ def resolve_relative_path(path: str) -> str:
 def get_video_rotation(target_path: str) -> int:
     """Get the display rotation of a video in degrees (0, 90, 180 or 270).
 
-    Phone recordings are stored in landscape and carry a display-matrix side
-    tag telling players how much to rotate them.  Older files use the legacy
-    "rotate" stream tag instead, so look at both.  Returns 0 when the file has
-    no rotation or ffprobe cannot be asked.
+    Phone recordings are stored in landscape and carry a display matrix telling
+    players how much to rotate them.  Only that is looked at: ffmpeg does not
+    auto-rotate on a bare "rotate" stream tag, so a file that has nothing but
+    the tag is decoded unrotated.  Returns 0 when the file has no rotation or
+    ffprobe cannot be asked.
     """
-    for entry in ("stream_side_data=rotation", "stream_tags=rotate"):
-        command = [
-            "ffprobe", "-v", "error",
-            "-select_streams", "v:0",
-            "-show_entries", entry,
-            "-of", "default=noprint_wrappers=1:nokey=1",
-            target_path,
-        ]
+    command = [
+        "ffprobe", "-v", "error",
+        "-select_streams", "v:0",
+        # "side_data" rather than "stream_side_data", which older ffprobe
+        # builds (4.4 for instance) do not know.  It selects the side data of
+        # packets and frames as well, so stop after the first packet instead
+        # of decoding the whole video.
+        "-read_intervals", "%+#1",
+        "-show_entries", "side_data=rotation",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        target_path,
+    ]
+    try:
+        output = subprocess.check_output(command).decode().strip()
+    except (subprocess.CalledProcessError, OSError, UnicodeDecodeError):
+        return 0
+    for line in output.splitlines():
         try:
-            output = subprocess.check_output(command).decode().strip()
-        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError):
+            return int(round(float(line))) % 360
+        except ValueError:
             continue
-        for line in output.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                # The two tags use opposite sign conventions, but only the
-                # 90/270 cases matter here, so the sign makes no difference.
-                return int(round(float(line))) % 360
-            except ValueError:
-                continue
     return 0
 
 

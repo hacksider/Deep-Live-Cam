@@ -81,7 +81,9 @@ def _fake_ffprobe(dimensions: bytes, side_data: bytes = b"", rotate_tag: bytes =
         entry = command[command.index("-show_entries") + 1]
         if entry == "stream=width,height":
             return dimensions
-        if entry == "stream_side_data=rotation":
+        if entry == "side_data=rotation":
+            # Without the limit ffprobe decodes the whole video for this.
+            assert "-read_intervals" in command
             return side_data
         return rotate_tag
 
@@ -123,7 +125,8 @@ class GetVideoDimensionsTests(unittest.TestCase):
         ):
             self.assertEqual(utilities.get_video_dimensions("demo.mp4"), (1920, 1080))
 
-    def test_legacy_rotate_tag_is_honoured(self) -> None:
+    def test_rotate_tag_alone_keeps_dimensions(self) -> None:
+        # ffmpeg does not auto-rotate on the tag, only on a display matrix.
         utilities = _load_utilities_module()
 
         with mock.patch.object(
@@ -131,7 +134,7 @@ class GetVideoDimensionsTests(unittest.TestCase):
             "check_output",
             side_effect=_fake_ffprobe(b"1920x1080\n", rotate_tag=b"90\n"),
         ):
-            self.assertEqual(utilities.get_video_dimensions("demo.mp4"), (1080, 1920))
+            self.assertEqual(utilities.get_video_dimensions("demo.mp4"), (1920, 1080))
 
     def test_trailing_side_data_field_is_tolerated(self) -> None:
         # Some ffprobe builds print an extra empty field for the side-data
