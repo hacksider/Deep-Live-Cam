@@ -78,6 +78,10 @@ Perfect if you want the fastest setup with **zero manual installation**, pre-con
 
 ## Features & Uses - Everything is in real-time
 
+### Forehead adjustment
+
+In the compact Simple view, open **Preview** or **Live** and move **Face Masking → Forehead** to the right to keep more of the target's hairline and forehead. At 0% the swap is unchanged. At 100% it fades in at the eyebrows. The setting is saved and also applies to image and video exports.
+
 ### Mouth Mask
 
 **Retain your original mouth for accurate movement using Mouth Mask**

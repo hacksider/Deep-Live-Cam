@@ -67,9 +67,51 @@ def _create_elliptical_mask(size: Tuple[int, int]) -> np.ndarray:
     return mask
 
 
+def _forehead_gradient(face: Face, height: float) -> Optional[Tuple[int, int]]:
+    """Return the fade's start and end rows in target-frame coordinates."""
+    if height >= 1.0:
+        return None
+    bbox = getattr(face, "bbox", None)
+    if bbox is None or len(bbox) < 4 or not np.isfinite(bbox[1]):
+        return None
+    top = max(0, int(bbox[1]))
+    # Buffalo L's 106-point layout has separate brow arcs above each eye.
+    # Mapped faces can also arrive with only the detector's five keypoints.
+    for field, indices in (
+        ("landmark_2d_106", [*range(43, 52), *range(97, 106)]),
+        ("landmark_2d_68", range(17, 27)),
+        ("landmark_3d_68", range(17, 27)),
+        ("kps", [0, 1]),
+    ):
+        points = getattr(face, field, None)
+        if not isinstance(points, np.ndarray) or points.ndim != 2 or points.shape[1] < 2:
+            continue
+        if len(points) <= indices[-1]:
+            continue
+        brow = np.min(points[indices, 1])
+        if not np.isfinite(brow) or brow <= top:
+            continue
+        end = int(top + (1.0 - max(0.0, height)) * (brow - top))
+        return max(0, end - (10 if height <= 0 else 20)), end
+    return None
+
+
+def _fade_forehead(alpha: np.ndarray, origin_y: int, gradient: Tuple[int, int]) -> None:
+    """Multiply only the affected rows of a warped face mask, never its cached template."""
+    start, end = gradient
+    first = max(0, start - origin_y)
+    stop = min(len(alpha), end - origin_y)
+    alpha[:first] = 0
+    if first < stop:
+        rows = np.arange(first, stop, dtype=np.float32) + origin_y
+        weights = (rows - start) / (end - start)
+        alpha[first:stop] = alpha[first:stop] * weights[:, None]
+
+
 def _apply_poisson_blend(swapped_frame: Frame, original_frame: Frame,
                          target_face: Face, affine_matrix: np.ndarray = None,
-                         bgr_fake: np.ndarray = None) -> Frame:
+                         bgr_fake: np.ndarray = None,
+                         forehead: Optional[Tuple[int, int]] = None) -> Frame:
     """Poisson-blend the swapped face onto the original frame.
 
     Preferred path derives the blend mask from the swap's inverse affine so
@@ -103,6 +145,8 @@ def _apply_poisson_blend(swapped_frame: Frame, original_frame: Frame,
                     mroi = cv2.warpAffine(fm, roi_aff, (rw, rh),
                                           flags=cv2.INTER_LINEAR,
                                           borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+                    if forehead is not None:
+                        _fade_forehead(mroi, py1, forehead)
                     bin_roi = np.where(mroi > 0.5, np.uint8(255), np.uint8(0))
                     k = max(3, (min(rw, rh) // 20) | 1)
                     bin_roi = cv2.erode(bin_roi,
@@ -124,6 +168,9 @@ def _apply_poisson_blend(swapped_frame: Frame, original_frame: Frame,
                             return swapped_frame
             except Exception:
                 pass  # fall through to the robust bbox-ellipse path below
+        # The fallback ellipse would blend over the protected hairline.
+        if forehead is not None:
+            return swapped_frame
         # ---- Fallback: bbox-ellipse (defensive, cached when still) ----
         if not hasattr(target_face, 'bbox') or target_face.bbox is None:
             return swapped_frame
@@ -449,7 +496,8 @@ def _cuda_graph_swap_inference(blob: np.ndarray, latent: np.ndarray) -> np.ndarr
         return cg['io_binding'].get_outputs()[0].numpy()
 
 
-def _fast_paste_back(target_img: Frame, bgr_fake: np.ndarray, aimg: np.ndarray, M: np.ndarray) -> Frame:
+def _fast_paste_back(target_img: Frame, bgr_fake: np.ndarray, aimg: np.ndarray, M: np.ndarray,
+                     forehead: Optional[Tuple[int, int]] = None) -> Frame:
     """Paste bgr_fake back onto target_img via the inverse affine of M.
 
     Restricts work to the face bbox in output coordinates and warps a
@@ -490,6 +538,8 @@ def _fast_paste_back(target_img: Frame, bgr_fake: np.ndarray, aimg: np.ndarray, 
     soft_alpha = _get_soft_alpha(face_h)
     bgr_fake_crop = cv2.warpAffine(bgr_fake, IM_crop, (crop_w, crop_h), borderMode=cv2.BORDER_REPLICATE)
     alpha_crop = cv2.warpAffine(soft_alpha, IM_crop, (crop_w, crop_h), borderValue=0)
+    if forehead is not None:
+        _fade_forehead(alpha_crop, y1p, forehead)
 
     target_crop = target_img[y1p:y2p, x1p:x2p]
 
@@ -586,7 +636,8 @@ def paste_swapped_face(temp_frame: Frame, bgr_fake: np.ndarray, M: np.ndarray, t
         _face_size = bgr_fake.shape[0]
         _aimg_dummy = np.empty((_face_size, _face_size, 3), dtype=np.uint8)
 
-        swapped_frame = _fast_paste_back(temp_frame, bgr_fake, _aimg_dummy, M)
+        forehead = _forehead_gradient(target_face, modules.globals.forehead_height)
+        swapped_frame = _fast_paste_back(temp_frame, bgr_fake, _aimg_dummy, M, forehead)
 
     except Exception as e:
         print(f"Error during face swap: {e}")
@@ -624,7 +675,7 @@ def paste_swapped_face(temp_frame: Frame, bgr_fake: np.ndarray, M: np.ndarray, t
     # no EMA, no lag. See _apply_poisson_blend.
     if getattr(modules.globals, "poisson_blend", False):
         swapped_frame = _apply_poisson_blend(
-            swapped_frame, original_frame, target_face, M, bgr_fake
+            swapped_frame, original_frame, target_face, M, bgr_fake, forehead
         )
 
     # Apply opacity blend between the original frame and the swapped frame
