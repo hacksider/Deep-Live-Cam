@@ -1,0 +1,5 @@
+# NVIDIA Ampere and newer. These builds include the CUDA 13.2 runtime.
+--extra-index-url https://download.pytorch.org/whl/cu132
+torch==2.13.0+cu132
+torchvision==0.28.0+cu132
+onnxruntime-gpu==1.30.0
