@@ -72,7 +72,6 @@ def parse_args() -> None:
 
     modules.globals.source_path = args.source_path
     modules.globals.target_path = args.target_path
-    modules.globals.output_path = normalize_output_path(modules.globals.source_path, modules.globals.target_path, args.output_path)
     modules.globals.frame_processors = args.frame_processor
     modules.globals.headless = args.source_path or args.target_path or args.output_path
     modules.globals.keep_fps = args.keep_fps
@@ -106,7 +105,6 @@ def parse_args() -> None:
     if args.source_path_deprecated:
         print('\033[33mArgument -f and --face are deprecated. Use -s and --source instead.\033[0m')
         modules.globals.source_path = args.source_path_deprecated
-        modules.globals.output_path = normalize_output_path(args.source_path_deprecated, modules.globals.target_path, args.output_path)
     if args.cpu_cores_deprecated:
         print('\033[33mArgument --cpu-cores is deprecated. Use --execution-threads instead.\033[0m')
         modules.globals.execution_threads = args.cpu_cores_deprecated
@@ -129,6 +127,10 @@ def parse_args() -> None:
         # Only the face swapper uses a source face; the enhancers run on the target alone.
         if 'face_swapper' in modules.globals.frame_processors and not modules.globals.source_path:
             program.error('face_swapper needs -s/--source')
+
+    # Resolve the output only after the arguments are validated: without -o it
+    # reserves a file next to the target, which a rejected run must not leave behind.
+    modules.globals.output_path = normalize_output_path(modules.globals.source_path, modules.globals.target_path, args.output_path)
 
 
 def encode_execution_providers(execution_providers: List[str]) -> List[str]:

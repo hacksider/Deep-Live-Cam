@@ -37,6 +37,14 @@ class ParseArgsTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 self._assert_usage_error(argv, "face_swapper needs -s/--source")
 
+    def test_rejected_arguments_do_not_reserve_an_output_file(self):
+        with _patched_core_import_stubs([]) as core:
+            with patch.object(core, "normalize_output_path") as normalize, redirect_stderr(
+                StringIO()
+            ), self.assertRaises(SystemExit):
+                _parse(core, ["-t", "portrait.png"])
+            normalize.assert_not_called()
+
     def test_enhancer_only_runs_without_source(self):
         for enhancer in ("face_enhancer", "face_enhancer_gpen256", "face_enhancer_gpen512"):
             with self.subTest(enhancer=enhancer), _patched_core_import_stubs([]) as core:

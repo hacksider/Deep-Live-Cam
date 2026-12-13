@@ -101,7 +101,9 @@ class MapFacesFallbackTests(unittest.TestCase):
         with _patched_core_import_stubs(calls, pipe_result=False) as core:
             _configure_video_run(core, map_faces=True)
 
-            with patch.object(core.os.path, "isfile", return_value=True):
+            with patch.object(core.os.path, "isfile", return_value=True), patch.object(
+                core.os.path, "getsize", return_value=1
+            ):
                 core.start()
 
         self.assertNotIn(("pipe",), calls)
@@ -125,7 +127,9 @@ class MapFacesFallbackTests(unittest.TestCase):
         with _patched_core_import_stubs(calls, pipe_result=True) as core:
             _configure_video_run(core, map_faces=False)
 
-            with patch.object(core.os.path, "isfile", return_value=True):
+            with patch.object(core.os.path, "isfile", return_value=True), patch.object(
+                core.os.path, "getsize", return_value=1
+            ):
                 core.start()
 
         self.assertIn(("pipe",), calls)

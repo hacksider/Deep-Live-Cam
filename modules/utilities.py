@@ -277,9 +277,13 @@ def create_temp(target_path: str) -> None:
 def move_temp(target_path: str, output_path: str) -> None:
     temp_output_path = get_temp_output_path(target_path)
     if os.path.isfile(temp_output_path):
-        if os.path.isfile(output_path):
-            os.remove(output_path)
-        shutil.move(temp_output_path, output_path)
+        try:
+            # Replace in one step: removing the (possibly reserved) output first
+            # would let a concurrent run claim the name before the move.
+            os.replace(temp_output_path, output_path)
+        except OSError:
+            # Different filesystem: os.replace can't move across devices.
+            shutil.move(temp_output_path, output_path)
 
 
 def clean_temp(target_path: str) -> None:

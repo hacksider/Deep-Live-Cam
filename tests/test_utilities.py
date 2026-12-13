@@ -124,6 +124,25 @@ class NormalizeOutputPathTests(unittest.TestCase):
             self.assertEqual(second, utilities.os.path.join(directory, "source-target-1.mp4"))
             self.assertTrue(utilities.os.path.isfile(first))
 
+    def test_move_temp_replaces_reserved_output_without_removing_it_first(self) -> None:
+        utilities = _load_utilities_module()
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = utilities.os.path.join(directory, "target.mp4")
+            output = utilities.normalize_output_path("source.jpg", target, None)
+            temp_output = utilities.get_temp_output_path(target)
+            utilities.os.makedirs(utilities.os.path.dirname(temp_output), exist_ok=True)
+            with open(temp_output, "wb") as handle:
+                handle.write(b"video")
+
+            with mock.patch.object(utilities.os, "remove") as remove:
+                utilities.move_temp(target, output)
+
+            remove.assert_not_called()
+            with open(output, "rb") as handle:
+                self.assertEqual(handle.read(), b"video")
+            self.assertFalse(utilities.os.path.exists(temp_output))
+
     def test_output_directory_gets_generated_name(self) -> None:
         utilities = _load_utilities_module()
 
