@@ -27,7 +27,10 @@ import modules.globals
 import modules.metadata
 import modules.ui as ui
 from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
-from modules.utilities import has_image_extension, is_image, is_video, detect_fps, create_video, extract_frames, get_temp_frame_paths, restore_audio, create_temp, move_temp, clean_temp, normalize_output_path
+from modules.utilities import has_image_extension, is_image, is_video, detect_fps, create_video, extract_frames, get_temp_frame_paths, restore_audio, create_temp, move_temp, clean_temp, normalize_output_path, discard_empty_file
+
+# Output files reserved without -o; removed at exit if processing never wrote them.
+reserved_output_paths: List[str] = []
 
 if HAS_TORCH and 'ROCMExecutionProvider' in modules.globals.execution_providers:
     del torch
@@ -72,7 +75,6 @@ def parse_args() -> None:
 
     modules.globals.source_path = args.source_path
     modules.globals.target_path = args.target_path
-    modules.globals.output_path = normalize_output_path(modules.globals.source_path, modules.globals.target_path, args.output_path)
     modules.globals.frame_processors = args.frame_processor
     modules.globals.headless = args.source_path or args.target_path or args.output_path
     modules.globals.keep_fps = args.keep_fps
@@ -106,7 +108,6 @@ def parse_args() -> None:
     if args.source_path_deprecated:
         print('\033[33mArgument -f and --face are deprecated. Use -s and --source instead.\033[0m')
         modules.globals.source_path = args.source_path_deprecated
-        modules.globals.output_path = normalize_output_path(args.source_path_deprecated, modules.globals.target_path, args.output_path)
     if args.cpu_cores_deprecated:
         print('\033[33mArgument --cpu-cores is deprecated. Use --execution-threads instead.\033[0m')
         modules.globals.execution_threads = args.cpu_cores_deprecated
@@ -122,6 +123,22 @@ def parse_args() -> None:
     if args.gpu_threads_deprecated:
         print('\033[33mArgument --gpu-threads is deprecated. Use --execution-threads instead.\033[0m')
         modules.globals.execution_threads = args.gpu_threads_deprecated
+
+    if modules.globals.headless:
+        if not modules.globals.target_path:
+            program.error('CLI mode needs -t/--target')
+        # Only the face swapper uses a source face; the enhancers run on the target alone.
+        if 'face_swapper' in modules.globals.frame_processors and not modules.globals.source_path:
+            program.error('face_swapper needs -s/--source')
+
+    # Resolve the output only after the arguments are validated: without -o it
+    # reserves a file next to the target, which a rejected run must not leave behind.
+    try:
+        modules.globals.output_path = normalize_output_path(modules.globals.source_path, modules.globals.target_path, args.output_path)
+    except OSError as error:
+        program.error(f'cannot create an output file next to the target: {error}')
+    if not args.output_path:
+        reserved_output_paths.append(modules.globals.output_path)
 
 
 def encode_execution_providers(execution_providers: List[str]) -> List[str]:
@@ -326,7 +343,7 @@ def start() -> None:
     clean_temp(modules.globals.target_path)
     
     total_time = time.time() - start_time
-    if is_video(modules.globals.target_path) and modules.globals.output_path and os.path.isfile(modules.globals.output_path):
+    if is_video(modules.globals.target_path) and modules.globals.output_path and os.path.isfile(modules.globals.output_path) and os.path.getsize(modules.globals.output_path) > 0:
         update_status(f'Video processing succeeded! Total time: {total_time:.2f}s')
     else:
         update_status('Processing to video failed!')
@@ -341,6 +358,14 @@ def destroy(to_quit=True) -> None:
 
 def run() -> None:
     parse_args()
+    try:
+        _run()
+    finally:
+        for path in reserved_output_paths:
+            discard_empty_file(path)
+
+
+def _run() -> None:
     if not pre_check():
         return
     for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):
