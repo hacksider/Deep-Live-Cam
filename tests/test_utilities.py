@@ -79,22 +79,24 @@ class NormalizeOutputPathTests(unittest.TestCase):
     def test_missing_output_defaults_next_to_target(self) -> None:
         utilities = _load_utilities_module()
 
-        self.assertEqual(
-            utilities.normalize_output_path(
-                "faces/source.jpg", utilities.os.path.join("videos", "target.mp4"), None
-            ),
-            utilities.os.path.join("videos", "source-target.mp4"),
-        )
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(
+                utilities.normalize_output_path(
+                    "faces/source.jpg", utilities.os.path.join(directory, "target.mp4"), None
+                ),
+                utilities.os.path.join(directory, "source-target.mp4"),
+            )
 
     def test_missing_output_without_source_does_not_overwrite_target(self) -> None:
         utilities = _load_utilities_module()
 
-        self.assertEqual(
-            utilities.normalize_output_path(
-                None, utilities.os.path.join("videos", "target.mp4"), None
-            ),
-            utilities.os.path.join("videos", "target-enhanced.mp4"),
-        )
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(
+                utilities.normalize_output_path(
+                    None, utilities.os.path.join(directory, "target.mp4"), None
+                ),
+                utilities.os.path.join(directory, "target-enhanced.mp4"),
+            )
 
     def test_missing_output_does_not_overwrite_existing_file(self) -> None:
         utilities = _load_utilities_module()
@@ -123,6 +125,45 @@ class NormalizeOutputPathTests(unittest.TestCase):
             self.assertEqual(first, utilities.os.path.join(directory, "source-target.mp4"))
             self.assertEqual(second, utilities.os.path.join(directory, "source-target-1.mp4"))
             self.assertTrue(utilities.os.path.isfile(first))
+
+    def test_missing_output_skips_existing_directory(self) -> None:
+        utilities = _load_utilities_module()
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = utilities.os.path.join(directory, "target.png")
+            taken = utilities.os.path.join(directory, "source-target.png")
+            utilities.os.mkdir(taken)
+
+            output = utilities.normalize_output_path("source.jpg", target, None)
+
+            self.assertEqual(output, utilities.os.path.join(directory, "source-target-1.png"))
+            self.assertTrue(utilities.os.path.isfile(output))
+
+    def test_missing_output_stops_when_name_cannot_be_reserved(self) -> None:
+        utilities = _load_utilities_module()
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = utilities.os.path.join(directory, "missing", "target.png")
+
+            with self.assertRaises(OSError):
+                utilities.normalize_output_path("source.jpg", target, None)
+
+    def test_discard_empty_file_removes_only_unwritten_reservation(self) -> None:
+        utilities = _load_utilities_module()
+
+        with tempfile.TemporaryDirectory() as directory:
+            empty = utilities.os.path.join(directory, "empty.png")
+            written = utilities.os.path.join(directory, "written.png")
+            open(empty, "wb").close()
+            with open(written, "wb") as handle:
+                handle.write(b"image")
+
+            utilities.discard_empty_file(empty)
+            utilities.discard_empty_file(written)
+            utilities.discard_empty_file(None)
+
+            self.assertFalse(utilities.os.path.exists(empty))
+            self.assertTrue(utilities.os.path.isfile(written))
 
     def test_move_temp_replaces_reserved_output_without_removing_it_first(self) -> None:
         utilities = _load_utilities_module()

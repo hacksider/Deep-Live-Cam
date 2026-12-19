@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import urllib
 from pathlib import Path
-from typing import List, Any
+from typing import List, Any, Optional
 from tqdm import tqdm
 
 import modules.globals
@@ -242,13 +242,19 @@ def _unused_path(path: str) -> str:
         try:
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
             return path
-        except FileExistsError:
+        except OSError:
+            # A directory with this name raises PermissionError on Windows, not
+            # FileExistsError. Skip it like a file. Any other error stops the run.
+            if not os.path.lexists(path):
+                raise
             path = f"{base}-{index}{extension}"
             index += 1
-        except OSError:
-            # The directory can't be written to (or doesn't exist): nothing to
-            # reserve, and the later write reports the real error.
-            return path
+
+
+def discard_empty_file(path: Optional[str]) -> None:
+    """Remove a reserved output file that processing never wrote to."""
+    if path and os.path.isfile(path) and os.path.getsize(path) == 0:
+        os.remove(path)
 
 
 def normalize_output_path(source_path: str, target_path: str, output_path: str) -> Any:

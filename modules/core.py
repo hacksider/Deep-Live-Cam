@@ -27,7 +27,10 @@ import modules.globals
 import modules.metadata
 import modules.ui as ui
 from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
-from modules.utilities import has_image_extension, is_image, is_video, detect_fps, create_video, extract_frames, get_temp_frame_paths, restore_audio, create_temp, move_temp, clean_temp, normalize_output_path
+from modules.utilities import has_image_extension, is_image, is_video, detect_fps, create_video, extract_frames, get_temp_frame_paths, restore_audio, create_temp, move_temp, clean_temp, normalize_output_path, discard_empty_file
+
+# Output files reserved without -o; removed at exit if processing never wrote them.
+reserved_output_paths: List[str] = []
 
 if HAS_TORCH and 'ROCMExecutionProvider' in modules.globals.execution_providers:
     del torch
@@ -130,7 +133,12 @@ def parse_args() -> None:
 
     # Resolve the output only after the arguments are validated: without -o it
     # reserves a file next to the target, which a rejected run must not leave behind.
-    modules.globals.output_path = normalize_output_path(modules.globals.source_path, modules.globals.target_path, args.output_path)
+    try:
+        modules.globals.output_path = normalize_output_path(modules.globals.source_path, modules.globals.target_path, args.output_path)
+    except OSError as error:
+        program.error(f'cannot create an output file next to the target: {error}')
+    if not args.output_path:
+        reserved_output_paths.append(modules.globals.output_path)
 
 
 def encode_execution_providers(execution_providers: List[str]) -> List[str]:
@@ -350,6 +358,14 @@ def destroy(to_quit=True) -> None:
 
 def run() -> None:
     parse_args()
+    try:
+        _run()
+    finally:
+        for path in reserved_output_paths:
+            discard_empty_file(path)
+
+
+def _run() -> None:
     if not pre_check():
         return
     for frame_processor in get_frame_processors_modules(modules.globals.frame_processors):

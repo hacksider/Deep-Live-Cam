@@ -71,6 +71,7 @@ def _patched_core_import_stubs(calls, pipe_result=False):
             ),
             clean_temp=lambda target_path: calls.append(("clean_temp", target_path)),
             normalize_output_path=lambda _source, _target, output: output,
+            discard_empty_file=lambda _path: None,
         ),
     }
     with patch.dict(sys.modules, stubs, clear=False):
