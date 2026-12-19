@@ -106,11 +106,11 @@ def get_processing_fps_ratio(target_path: str) -> str:
 def get_video_duration(target_path: str) -> float:
     """Return the video track's duration in seconds, or 0.0 if unknown.
 
-    Never falls back to the container duration: that follows the longest
-    track, so extra audio would be mistaken for video and the timing
-    correction would stretch the video to match it. Tries, in order, the
-    stream's duration field, its DURATION tag (written by Matroska muxers),
-    and the span of the stream's own packet timestamps.
+    Uses the stream's duration field, or else the span of its packet
+    timestamps (first packet start to last packet end). It never uses the
+    container duration, which follows the longest track, nor Matroska's
+    DURATION tag, which is the track's end time and so includes any start
+    offset; either would make the timing correction stretch the video.
     """
     def probe(*args: str) -> str:
         command = ["ffprobe", "-v", "error", "-select_streams", "v:0", *args, target_path]
@@ -119,18 +119,14 @@ def get_video_duration(target_path: str) -> float:
         except (subprocess.CalledProcessError, OSError, UnicodeDecodeError):
             return ""
 
-    for value in (
-        probe("-show_entries", "stream=duration", "-of", "csv=p=0"),
-        _parse_hms(probe("-show_entries", "stream_tags=DURATION", "-of", "csv=p=0")),
-    ):
-        try:
-            seconds = float(value)
-            if seconds > 0:
-                return seconds
-        except (TypeError, ValueError):
-            pass
+    try:
+        seconds = float(probe("-show_entries", "stream=duration", "-of", "csv=p=0"))
+        if seconds > 0:
+            return seconds
+    except ValueError:
+        pass
 
-    first = last = None
+    packets = []
     for line in probe("-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0").splitlines():
         fields = line.split(",")
         try:
@@ -140,40 +136,36 @@ def get_video_duration(target_path: str) -> float:
         try:
             length = float(fields[1])
         except (ValueError, IndexError):
-            length = 0.0
-        first = pts if first is None else min(first, pts)
-        last = pts + length if last is None else max(last, pts + length)
-    if first is not None and last is not None and last > first:
-        return last - first
-    return 0.0
-
-
-def _parse_hms(value: str):
-    """Convert an "HH:MM:SS.fraction" tag value to seconds, or return None."""
-    try:
-        hours, minutes, seconds = value.strip().split(":")
-        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-    except (AttributeError, ValueError):
-        return None
-
-
-def get_stream_start_time(target_path: str, stream: str) -> float:
-    """Return the start time in seconds of the first stream of a type ("v" or "a").
-
-    Negative values (e.g. AAC encoder priming) are treated as 0, since players
-    discard those samples rather than play them before the video.
-    """
-    command = [
-        "ffprobe", "-v", "error",
-        "-select_streams", f"{stream}:0",
-        "-show_entries", "stream=start_time",
-        "-of", "csv=p=0",
-        target_path,
-    ]
-    try:
-        return max(0.0, float(subprocess.check_output(command, encoding="utf-8").strip()))
-    except (subprocess.CalledProcessError, OSError, UnicodeDecodeError, ValueError):
+            length = None
+        packets.append((pts, length))
+    if not packets:
         return 0.0
+    starts = sorted(pts for pts, _ in packets)
+    # Packets without a duration are assumed to last one typical frame.
+    steps = [b - a for a, b in zip(starts, starts[1:]) if b > a]
+    frame = sorted(steps)[len(steps) // 2] if steps else 0.0
+    end = max(pts + (length if length else frame) for pts, length in packets)
+    return max(0.0, end - starts[0])
+
+
+def get_start_times(target_path: str):
+    """Return (timeline start, video start) in seconds, as ffprobe reports them.
+
+    FFmpeg shifts every stream of an input by the input's own start time
+    (the container start_time), so copied audio keeps its offset relative to
+    that. The processed video starts at 0 and has to be shifted by the
+    source video's start relative to the same reference.
+    """
+    def probe(*args: str) -> float:
+        command = ["ffprobe", "-v", "error", *args, "-of", "csv=p=0", target_path]
+        try:
+            return float(subprocess.check_output(command, encoding="utf-8").strip())
+        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError, ValueError):
+            return 0.0
+
+    timeline = probe("-show_entries", "format=start_time")
+    video = probe("-select_streams", "v:0", "-show_entries", "stream=start_time")
+    return timeline, video
 
 
 def extract_frames(target_path: str, fps_str: str = None) -> None:
@@ -187,8 +179,11 @@ def extract_frames(target_path: str, fps_str: str = None) -> None:
     target_fps = fps_str if fps_str else get_processing_fps_ratio(target_path)
     # A previous run (e.g. with keep_frames on) can leave more numbered PNGs
     # than this extraction writes; they would be picked up and encoded too.
+    # Only the generated "%04d.png" sequence is removed, never other files.
     for stale_frame in get_temp_frame_paths(target_path):
-        os.remove(stale_frame)
+        stem, ext = os.path.splitext(os.path.basename(stale_frame))
+        if ext.lower() == ".png" and stem.isdigit() and len(stem) >= 4:
+            os.remove(stale_frame)
     run_ffmpeg(
         [
             "-i", target_path,
@@ -334,9 +329,9 @@ def finalize_output(target_path: str, output_path: str) -> bool:
       video track's by more than 0.5%, its timestamps are rescaled with
       -itsscale (stream copy, no re-encode). If the original duration is
       unknown, no rescaling is done.
-    - Start offset: the processed video starts at 0, so it is shifted by the
-      source's video start relative to its audio, keeping lip sync when the
-      tracks start at different times.
+    - Start offset: the source audio keeps its own timestamps; the processed
+      video, which starts at 0, is shifted to where the source video starts,
+      so tracks that start at different times stay in sync.
     - Length: the output ends where the source video ends; longer audio is
       trimmed there and shorter audio simply ends early.
     - Audio: copied when possible, otherwise converted to a codec the output
@@ -365,11 +360,11 @@ def finalize_output(target_path: str, output_path: str) -> bool:
                 f"rescaling timestamps by {pts_scale:.6f}"
             )
 
-    video_start = get_stream_start_time(target_path, "v")
-    audio_start = get_stream_start_time(target_path, "a") if want_audio else video_start
-    timeline_start = min(video_start, audio_start)
-    video_offset = video_start - timeline_start
-    audio_offset = audio_start - timeline_start
+    # The source audio is copied with its own timestamps, which already carry
+    # any delay relative to the video; only the processed video, which starts
+    # at 0, needs shifting to where the source video starts.
+    timeline_start, video_start = get_start_times(target_path)
+    video_offset = max(0.0, video_start - timeline_start)
 
     def build_args(audio_codec):
         # -itsscale / -itsoffset must come before the -i they apply to.
@@ -382,8 +377,6 @@ def finalize_output(target_path: str, output_path: str) -> bool:
             args += ["-itsoffset", str(video_offset / pts_scale)]
         args += ["-i", temp_output_path]
         if audio_codec:
-            if audio_offset > 0:
-                args += ["-itsoffset", str(audio_offset)]
             args += ["-i", target_path]
         args += ["-map", "0:v:0"]
         if audio_codec:
