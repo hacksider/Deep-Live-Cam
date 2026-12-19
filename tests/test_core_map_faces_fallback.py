@@ -56,15 +56,19 @@ def _patched_core_import_stubs(calls, pipe_result=False):
             is_image=lambda _path: False,
             is_video=lambda _path: True,
             detect_fps=lambda _path: 24.0,
-            create_video=lambda target_path, fps: calls.append(
+            get_processing_fps_ratio=lambda _path: "30/1",
+            create_video=lambda target_path, fps, fps_str=None: calls.append(
                 ("create_video", target_path, fps)
             )
             or True,
-            extract_frames=lambda target_path: calls.append(
+            extract_frames=lambda target_path, fps_str=None: calls.append(
                 ("extract_frames", target_path)
             ),
             get_temp_frame_paths=lambda target_path: [f"{target_path}/0001.png"],
             restore_audio=lambda *_args, **_kwargs: calls.append(("restore_audio",)),
+            finalize_output=lambda target_path, output_path: calls.append(
+                ("finalize_output", target_path, output_path)
+            ),
             create_temp=lambda target_path: calls.append(("create_temp", target_path)),
             move_temp=lambda target_path, output_path: calls.append(
                 ("move_temp", target_path, output_path)
@@ -109,7 +113,7 @@ class MapFacesFallbackTests(unittest.TestCase):
         self.assertIn(("extract_frames", "target.mp4"), calls)
         self.assertIn(("process_video", "source.jpg", ("target.mp4/0001.png",)), calls)
         self.assertIn(("create_video", "target.mp4", 30.0), calls)
-        self.assertIn(("move_temp", "target.mp4", "output.mp4"), calls)
+        self.assertIn(("finalize_output", "target.mp4", "output.mp4"), calls)
 
         step_indices = {}
         for index, call in enumerate(calls):
@@ -118,7 +122,7 @@ class MapFacesFallbackTests(unittest.TestCase):
         self.assertLess(step_indices["create_temp"], step_indices["extract_frames"])
         self.assertLess(step_indices["extract_frames"], step_indices["process_video"])
         self.assertLess(step_indices["process_video"], step_indices["create_video"])
-        self.assertLess(step_indices["create_video"], step_indices["move_temp"])
+        self.assertLess(step_indices["create_video"], step_indices["finalize_output"])
 
     def test_non_map_faces_pipe_success_does_not_extract_frames(self):
         calls = []

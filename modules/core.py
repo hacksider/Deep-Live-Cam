@@ -27,7 +27,7 @@ import modules.globals
 import modules.metadata
 import modules.ui as ui
 from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
-from modules.utilities import has_image_extension, is_image, is_video, detect_fps, create_video, extract_frames, get_temp_frame_paths, restore_audio, create_temp, move_temp, clean_temp, normalize_output_path
+from modules.utilities import has_image_extension, is_image, is_video, detect_fps, get_processing_fps_ratio, create_video, extract_frames, get_temp_frame_paths, finalize_output, create_temp, clean_temp, normalize_output_path
 
 if HAS_TORCH and 'ROCMExecutionProvider' in modules.globals.execution_providers:
     del torch
@@ -249,11 +249,14 @@ def start() -> None:
         return
 
     # Detect FPS early (needed by both pipelines)
+    # fps_str is the exact fraction (e.g. "30000/1001") handed to ffmpeg so
+    # timestamps don't drift from float rounding.
     if modules.globals.keep_fps:
         update_status('Detecting fps...')
         fps = detect_fps(modules.globals.target_path)
     else:
         fps = 30.0
+    fps_str = get_processing_fps_ratio(modules.globals.target_path)
 
     video_created = False
 
@@ -269,6 +272,7 @@ def start() -> None:
             modules.globals.source_path,
             modules.globals.target_path,
             fps,
+            fps_str,
         )
         processing_time = time.time() - processing_start
         release_resources()
@@ -284,7 +288,7 @@ def start() -> None:
         extraction_start = time.time()
         create_temp(modules.globals.target_path)
         update_status('Extracting frames...')
-        extract_frames(modules.globals.target_path)
+        extract_frames(modules.globals.target_path, fps_str)
         extraction_time = time.time() - extraction_start
 
         temp_frame_paths = get_temp_frame_paths(modules.globals.target_path)
@@ -302,7 +306,7 @@ def start() -> None:
 
         encoding_start = time.time()
         update_status(f'Creating video with {fps} fps...')
-        video_created = create_video(modules.globals.target_path, fps)
+        video_created = create_video(modules.globals.target_path, fps, fps_str)
         encoding_time = time.time() - encoding_start
         if video_created:
             update_status(f'Video encoding completed in {encoding_time:.2f}s')
@@ -312,21 +316,19 @@ def start() -> None:
         clean_temp(modules.globals.target_path)
         return
     
-    # handle audio
-    if modules.globals.keep_audio:
-        if modules.globals.keep_fps:
-            update_status('Restoring audio...')
-        else:
-            update_status('Restoring audio might cause issues as fps are not kept...')
-        restore_audio(modules.globals.target_path, modules.globals.output_path)
-    else:
-        move_temp(modules.globals.target_path, modules.globals.output_path)
+    # Correct any residual duration mismatch and mux audio (if kept) so the
+    # output matches the source's length and stays in sync.
+    update_status('Finalizing output...')
+    finalized = finalize_output(modules.globals.target_path, modules.globals.output_path)
     
     # clean and validate
     clean_temp(modules.globals.target_path)
     
     total_time = time.time() - start_time
-    if is_video(modules.globals.target_path) and modules.globals.output_path and os.path.isfile(modules.globals.output_path):
+    output_written = is_video(modules.globals.target_path) and modules.globals.output_path and os.path.isfile(modules.globals.output_path)
+    if output_written and not finalized:
+        update_status('Video saved, but the source audio could not be added. See the console for the FFmpeg error.')
+    elif output_written:
         update_status(f'Video processing succeeded! Total time: {total_time:.2f}s')
     else:
         update_status('Processing to video failed!')
