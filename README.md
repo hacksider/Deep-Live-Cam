@@ -169,7 +169,6 @@ Place these files in the "**models**" folder.
 
 We highly recommend using a `venv` to avoid issues.
 
-
 For Windows:
 ```bash
 python -m venv venv
