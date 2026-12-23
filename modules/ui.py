@@ -67,6 +67,7 @@ from modules.face_analyser import (
     reset_face_analyser,
     simplify_maps,
 )
+from modules.face_stabilizer import FaceStabilizer
 from modules.gettext import LanguageManager
 from modules.gpu_processing import gpu_cvt_color, gpu_flip, gpu_resize
 from modules.processors.frame.core import get_frame_processors_modules
@@ -308,6 +309,7 @@ def save_switch_states():
         "fp_ui": modules.globals.fp_ui,
         "show_fps": modules.globals.show_fps,
         "live_async_swap": modules.globals.live_async_swap,
+        "live_stabilize": modules.globals.live_stabilize,
         "mouth_mask": modules.globals.mouth_mask,
         "show_mouth_mask_box": modules.globals.show_mouth_mask_box,
         "mouth_mask_size": modules.globals.mouth_mask_size,
@@ -339,6 +341,7 @@ def load_switch_states():
         modules.globals.fp_ui = state.get("fp_ui", {"face_enhancer": False})
         modules.globals.show_fps = state.get("show_fps", False)
         modules.globals.live_async_swap = state.get("live_async_swap", False)
+        modules.globals.live_stabilize = state.get("live_stabilize", False)
         # Mouth mask always starts disabled (slider at 0) on launch,
         # regardless of the persisted value — enable it explicitly each session.
         modules.globals.mouth_mask_size = 0.0
@@ -846,9 +849,16 @@ class MainWindow(QMainWindow):
             "Single-face mode only: not used with Many faces or Map faces.",
         )
         self.sw_show_fps = self._switch("show_fps", "Show FPS", "Display the frame rate in Live")
+        self.sw_stabilize = self._switch(
+            "live_stabilize", "Stabilize",
+            "Detect the face on every frame and smooth its motion, so the swapped "
+            "face does not tremble. Costs some speed on slow hardware. "
+            "Single-face mode only: not used with Many faces or Map faces.",
+        )
         toggles = QHBoxLayout()
         toggles.addWidget(self.sw_show_fps, 1)
         toggles.addWidget(self.sw_async_swap, 1)
+        toggles.addWidget(self.sw_stabilize, 1)
         grid.addLayout(toggles, 2, 0, 1, 5)
         grid.addWidget(self.btn_live, 3, 0, 1, 5)
         grid.setColumnStretch(1, 2)
@@ -1264,6 +1274,7 @@ class _ProcessingWorker(QThread):
         cached_target_face = None
         cached_many_faces = None
         det_interval = max(1, round(self._fps * 0.08))
+        stabilizer = FaceStabilizer()
 
         while not self._stop.is_set():
             try:
@@ -1309,13 +1320,19 @@ class _ProcessingWorker(QThread):
                         source_image = get_one_face(source_frame)
 
                 det_count += 1
-                if det_count % det_interval == 0:
+                stabilize = modules.globals.live_stabilize and not modules.globals.many_faces
+                if not stabilize:
+                    stabilizer.reset()
+                # Reusing a detection leaves the swap behind a moving head.
+                if stabilize or det_count % det_interval == 0:
                     if modules.globals.many_faces:
                         cached_target_face = None
                         cached_many_faces = detect_many_faces_fast(temp_frame)
                     else:
                         cached_target_face = detect_one_face_fast(temp_frame)
                         cached_many_faces = None
+                        if stabilize and cached_target_face is not None:
+                            stabilizer.update(cached_target_face, time.perf_counter())
 
                 cached_faces = None
                 if cached_many_faces:
@@ -1393,6 +1410,7 @@ class _ProcessingWorker(QThread):
                 # from a fresh detection and a fresh async result.
                 cached_target_face = None
                 cached_many_faces = None
+                stabilizer.reset()
                 if async_swapper is not None:
                     async_swapper.clear()
                 for fp in frame_processors:

@@ -44,6 +44,7 @@ live_resizable: bool = True
 camera_input_combobox: Any | None = None # Placeholder for UI element if needed
 webcam_preview_running: bool = False
 show_fps: bool = False
+live_stabilize: bool = False     # Track the live face on every frame and smooth its motion
 live_async_swap: bool = False    # Run the swap model off the live loop (see AsyncLiveSwapper)
 
 # System Configuration
