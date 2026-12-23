@@ -16,9 +16,11 @@ import numpy as np
 MIN_CUTOFF = 1.0
 BETA = 10.0
 SPEED_CUTOFF = 2.0
-# Beyond this movement between two frames, in inter-ocular distances, or after
-# this long without the face, it is a new face: start over.
+# Beyond this movement of the keypoints (RMS, in inter-ocular distances) or this
+# change of size between two frames, or after this long without the face, it is
+# a new face: start over.
 MAX_JUMP = 1.0
+MAX_SCALE = 1.5
 MAX_GAP_S = 0.5
 
 
@@ -33,20 +35,28 @@ class FaceStabilizer:
         self._kps: Optional[np.ndarray] = None
         self._raw: Optional[np.ndarray] = None
         self._velocity: Optional[np.ndarray] = None
+        self._size = 0.0
         self._time = 0.0
 
     def reset(self) -> None:
         self._kps = None
 
+    def _is_new_face(self, raw: np.ndarray, size: float) -> bool:
+        if size <= 0 or self._size <= 0:
+            return True
+        moved = float(np.sqrt(((raw - self._raw) ** 2).sum(axis=1).mean()))
+        return moved > MAX_JUMP * size or not 1 / MAX_SCALE <= size / self._size <= MAX_SCALE
+
     def update(self, face: Any, now: float) -> None:
         """Replace ``face.kps``, detected at ``now`` seconds, with smoothed ones."""
         raw = np.asarray(face.kps, dtype=np.float64)
+        if not np.isfinite(raw).all():
+            # Once in the history, NaN would spoil every later frame.
+            self.reset()
+            return
         size = float(np.linalg.norm(raw[0] - raw[1]))
         dt = now - self._time
-        if (
-            self._kps is None or size <= 0 or not 0 < dt <= MAX_GAP_S
-            or np.linalg.norm((raw - self._raw).mean(axis=0)) > MAX_JUMP * size
-        ):
+        if self._kps is None or not 0 < dt <= MAX_GAP_S or self._is_new_face(raw, size):
             self._kps = raw
             self._velocity = np.zeros_like(raw)
         else:
@@ -57,5 +67,6 @@ class FaceStabilizer:
             speed = float(np.sqrt((self._velocity ** 2).sum(axis=1).mean()))
             self._kps = self._kps + _alpha(MIN_CUTOFF + BETA * speed, dt) * (raw - self._kps)
         self._raw = raw
+        self._size = size
         self._time = now
         face.kps = self._kps.astype(np.float32)

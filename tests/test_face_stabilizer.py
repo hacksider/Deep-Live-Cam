@@ -54,6 +54,25 @@ class FaceStabilizerTest(unittest.TestCase):
             stabilizer.update(face, now)
             np.testing.assert_array_equal(face.kps, kps)
 
+    def test_nearby_face_of_another_size_starts_over(self):
+        stabilizer = FaceStabilizer()
+        _run([FACE] * 10, stabilizer)
+        center = FACE.mean(axis=0)
+        other = ((FACE - center) * 0.6 + center).astype(np.float32)  # same place
+        face = SimpleNamespace(kps=other.copy())
+        stabilizer.update(face, 1.0 + 10 / FPS)
+        np.testing.assert_array_equal(face.kps, other)
+
+    def test_invalid_keypoints_do_not_spoil_later_frames(self):
+        stabilizer = FaceStabilizer()
+        _run([FACE] * 5, stabilizer)
+        bad = FACE.copy()
+        bad[2, 0] = np.nan
+        stabilizer.update(SimpleNamespace(kps=bad), 1.0 + 5 / FPS)
+        face = SimpleNamespace(kps=FACE + 3)
+        stabilizer.update(face, 1.0 + 6 / FPS)
+        np.testing.assert_array_equal(face.kps, FACE + 3)
+
     def test_repeated_timestamp_is_harmless(self):
         stabilizer = FaceStabilizer()
         for _ in range(3):
@@ -63,9 +82,11 @@ class FaceStabilizerTest(unittest.TestCase):
 
 
 class LiveWorkerTest(unittest.TestCase):
+    map_faces = False
+
     def _detections_for_six_frames(self, stabilize):
         calls = []
-        for name, value in (("live_stabilize", stabilize), ("map_faces", False),
+        for name, value in (("live_stabilize", stabilize), ("map_faces", self.map_faces),
                             ("many_faces", False), ("source_path", None)):
             self.addCleanup(setattr, modules.globals, name, getattr(modules.globals, name))
             setattr(modules.globals, name, value)
@@ -89,6 +110,25 @@ class LiveWorkerTest(unittest.TestCase):
             self.assertTrue(worker.wait(5000))
         self.assertEqual(processed_q.qsize(), 6)
         return len(calls)
+
+    def test_leaving_stabilize_forgets_the_old_motion(self):
+        resets = []
+
+        class Spy(FaceStabilizer):
+            def reset(self):
+                resets.append(1)
+                super().reset()
+
+        with patch.object(ui, "FaceStabilizer", Spy):
+            self._detections_for_six_frames(True)
+            while_on = len(resets)
+            self._detections_for_six_frames(False)
+            while_off = len(resets) - while_on
+            with patch.object(self, "map_faces", True):
+                self._detections_for_six_frames(True)
+        self.assertLessEqual(while_on, 1)  # __init__ may call it
+        self.assertGreaterEqual(while_off, 6)
+        self.assertGreaterEqual(len(resets) - while_on - while_off, 6)
 
     def test_on_detects_every_frame_and_off_keeps_the_interval(self):
         self.assertEqual(self._detections_for_six_frames(True), 6)

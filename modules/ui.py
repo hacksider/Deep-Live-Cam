@@ -1321,6 +1321,8 @@ class _ProcessingWorker(QThread):
 
                 det_count += 1
                 stabilize = modules.globals.live_stabilize and not modules.globals.many_faces
+                if not stabilize:
+                    stabilizer.reset()
                 # Reusing a detection leaves the swap behind a moving head.
                 if stabilize or det_count % det_interval == 0:
                     if modules.globals.many_faces:
@@ -1408,6 +1410,7 @@ class _ProcessingWorker(QThread):
                 # from a fresh detection and a fresh async result.
                 cached_target_face = None
                 cached_many_faces = None
+                stabilizer.reset()
                 if async_swapper is not None:
                     async_swapper.clear()
                 for fp in frame_processors:
