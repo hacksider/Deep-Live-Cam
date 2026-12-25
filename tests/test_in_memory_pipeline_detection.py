@@ -14,16 +14,17 @@ WIDTH, HEIGHT = 2, 2
 FRAME_SIZE = WIDTH * HEIGHT * 3
 
 
-DETECTED_FRAMES = []
+# (frame value, detection) for every detector call, in call order.
+DETECTIONS = []
 
 
 def _detect(frame):
-    # Record which frame the detector saw and return a value that cannot be
-    # read straight off the frame, so the test can tell that the face given
-    # to the processor really came from the detector, and from which frame.
-    value = int(frame[0, 0, 0])
-    DETECTED_FRAMES.append(value)
-    return ("face", value)
+    # Each call returns a new opaque object that cannot be rebuilt from the
+    # frame, so the processor can only hold it if the pipeline passed on
+    # exactly what the detector returned for that frame.
+    detection = object()
+    DETECTIONS.append((int(frame[0, 0, 0]), detection))
+    return detection
 
 
 class _Processor:
@@ -88,7 +89,7 @@ def _load_frame_core(stubs):
 class InMemoryPipelineDetectionTests(unittest.TestCase):
     def setUp(self):
         _Popen.instances = []
-        DETECTED_FRAMES.clear()
+        DETECTIONS.clear()
         fake_tqdm = types.ModuleType("tqdm")
 
         class _Bar:
@@ -131,12 +132,15 @@ class InMemoryPipelineDetectionTests(unittest.TestCase):
 
         self.assertTrue(ok)
         # Each frame is detected exactly once, in order ...
-        self.assertEqual(DETECTED_FRAMES, [1, 2, 3, 4])
-        # ... and each frame is swapped with its own detection.
-        self.assertEqual(
-            calls,
-            [(1, ("face", 1)), (2, ("face", 2)), (3, ("face", 3)), (4, ("face", 4))],
-        )
+        self.assertEqual([value for value, _ in DETECTIONS], [1, 2, 3, 4])
+        # ... and each frame is swapped with the very object the detector
+        # returned for that frame.
+        self.assertEqual([value for value, _ in calls], [1, 2, 3, 4])
+        for (frame_value, target_face), (detected_value, detection) in zip(
+            calls, DETECTIONS
+        ):
+            self.assertEqual(frame_value, detected_value)
+            self.assertIs(target_face, detection)
 
     def test_every_frame_is_written_in_order(self):
         self._run(many_faces=False)
@@ -158,7 +162,7 @@ class InMemoryPipelineDetectionTests(unittest.TestCase):
 
         self.assertTrue(ok)
         self.assertEqual(calls, [(1, None), (2, None), (3, None), (4, None)])
-        self.assertEqual(DETECTED_FRAMES, [])
+        self.assertEqual(DETECTIONS, [])
 
 
 if __name__ == "__main__":
