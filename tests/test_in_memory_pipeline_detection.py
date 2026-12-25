@@ -14,10 +14,16 @@ WIDTH, HEIGHT = 2, 2
 FRAME_SIZE = WIDTH * HEIGHT * 3
 
 
+DETECTED_FRAMES = []
+
+
 def _detect(frame):
-    # The "face" found in a frame is the frame's fill value, so the test
-    # can tell which frame a detection came from.
-    return int(frame[0, 0, 0])
+    # Record which frame the detector saw and return a value that cannot be
+    # read straight off the frame, so the test can tell that the face given
+    # to the processor really came from the detector, and from which frame.
+    value = int(frame[0, 0, 0])
+    DETECTED_FRAMES.append(value)
+    return ("face", value)
 
 
 class _Processor:
@@ -25,8 +31,9 @@ class _Processor:
         self.calls = []
 
     def process_frame(self, source_face, frame, target_face=None):
-        self.calls.append((int(frame[0, 0, 0]), target_face))
-        frame[:] = 255  # paste-back modifies the frame in place
+        value = int(frame[0, 0, 0])
+        self.calls.append((value, target_face))
+        frame[:] = value + 100  # paste-back modifies the frame in place
         return frame
 
 
@@ -49,16 +56,39 @@ class _Popen:
         pass
 
 
+CORE_NAME = "modules.processors.frame.core"
+
+
 def _load_frame_core(stubs):
+    """Import a private copy of the frame core against the stubs.
+
+    Neither sys.modules nor the parent package keeps the stubbed copy, so
+    any later import of the frame core in the same process gets the real
+    module and the real face detector.
+    """
+    import modules.processors.frame as frame_package
+
+    _missing = object()
+    previous_attr = getattr(frame_package, "core", _missing)
     with mock.patch.dict(sys.modules, stubs):
-        sys.modules.pop("modules.processors.frame.core", None)
-        module = importlib.import_module("modules.processors.frame.core")
+        sys.modules.pop(CORE_NAME, None)
+        try:
+            module = importlib.import_module(CORE_NAME)
+        finally:
+            if previous_attr is _missing:
+                if hasattr(frame_package, "core"):
+                    delattr(frame_package, "core")
+            else:
+                frame_package.core = previous_attr
+    # patch.dict has now put sys.modules back as it was, which drops the
+    # stubbed copy (or restores the real module if it was already loaded).
     return module
 
 
 class InMemoryPipelineDetectionTests(unittest.TestCase):
     def setUp(self):
         _Popen.instances = []
+        DETECTED_FRAMES.clear()
         fake_tqdm = types.ModuleType("tqdm")
 
         class _Bar:
@@ -100,19 +130,35 @@ class InMemoryPipelineDetectionTests(unittest.TestCase):
         ok, calls = self._run(many_faces=False)
 
         self.assertTrue(ok)
-        self.assertEqual(calls, [(1, 1), (2, 2), (3, 3), (4, 4)])
+        # Each frame is detected exactly once, in order ...
+        self.assertEqual(DETECTED_FRAMES, [1, 2, 3, 4])
+        # ... and each frame is swapped with its own detection.
+        self.assertEqual(
+            calls,
+            [(1, ("face", 1)), (2, ("face", 2)), (3, ("face", 3)), (4, ("face", 4))],
+        )
 
-    def test_every_frame_is_written(self):
+    def test_every_frame_is_written_in_order(self):
         self._run(many_faces=False)
 
         writer = _Popen.instances[1]
-        self.assertEqual(len(writer.stdin.getvalue()), 4 * FRAME_SIZE)
+        expected = b"".join(
+            bytes([value + 100]) * FRAME_SIZE for value in (1, 2, 3, 4)
+        )
+        self.assertEqual(writer.stdin.getvalue(), expected)
+
+    def test_stubbed_core_is_not_left_behind(self):
+        import modules.processors.frame as frame_package
+
+        self.assertIsNot(sys.modules.get(CORE_NAME), self.core)
+        self.assertIsNot(getattr(frame_package, "core", None), self.core)
 
     def test_many_faces_passes_no_target_face(self):
         ok, calls = self._run(many_faces=True)
 
         self.assertTrue(ok)
         self.assertEqual(calls, [(1, None), (2, None), (3, None), (4, None)])
+        self.assertEqual(DETECTED_FRAMES, [])
 
 
 if __name__ == "__main__":
