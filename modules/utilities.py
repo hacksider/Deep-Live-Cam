@@ -68,7 +68,7 @@ def detect_fps(target_path: str) -> float:
 
 def extract_frames(target_path: str) -> None:
     """Extract frames with hardware acceleration and optimized settings."""
-    temp_directory_path = get_temp_directory_path(target_path)
+    temp_directory_path = get_temp_directory_path(target_path).replace("%", "%%")
     
     # Write a contiguous image sequence so the later "%04d.png" input pattern
     # used during encoding can consume every frame reliably.
@@ -85,7 +85,7 @@ def extract_frames(target_path: str) -> None:
 def create_video(target_path: str, fps: float = 30.0) -> bool:
     """Create video with hardware-accelerated encoding and optimized settings."""
     temp_output_path = get_temp_output_path(target_path)
-    temp_directory_path = get_temp_directory_path(target_path)
+    temp_directory_path = get_temp_directory_path(target_path).replace("%", "%%")
     
     # Determine optimal encoder based on available hardware
     encoder = modules.globals.video_encoder
