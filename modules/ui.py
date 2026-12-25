@@ -1179,14 +1179,18 @@ class PreviewWindow(QWidget):
             return
         update_status("Processing...")
         if is_image(modules.globals.target_path):
-            temp_frame = imread_unicode(modules.globals.target_path)
+            temp_frame = nsfw_frame = imread_unicode(modules.globals.target_path)
         else:
             # The scrubber is zero-based and get_video_frame is one-based.
-            temp_frame = get_video_frame(modules.globals.target_path, frame_number + 1)
+            temp_frame = nsfw_frame = get_video_frame(modules.globals.target_path, frame_number + 1)
+            if modules.globals.color_correction and temp_frame is not None:
+                # get_video_frame returns RGB when Color Correction is on, but the
+                # predictor expects BGR like every other frame in the pipeline.
+                nsfw_frame = gpu_cvt_color(temp_frame, cv2.COLOR_RGB2BGR)
         if temp_frame is None:
             update_status("Could not read target frame")
             return
-        if modules.globals.nsfw_filter and check_and_ignore_nsfw(temp_frame):
+        if modules.globals.nsfw_filter and check_and_ignore_nsfw(nsfw_frame):
             return
         source_frame = imread_unicode(modules.globals.source_path)
         if source_frame is None:
