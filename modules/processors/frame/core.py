@@ -332,37 +332,41 @@ def _run_pipe_pipeline(
                 'mode': 'in-memory',
             })
 
-            # Pipelined detection: while processing frame N (swap on
-            # ANE), start detecting the face in the next frame
-            # (detection on GPU).  They use different hardware units
-            # so the work overlaps.
+            # Pipelined detection: while frame N is being processed (swap
+            # on ANE), detect the face in frame N+1 (detection on GPU).
+            # They use different hardware units so the work overlaps.
+            # The reader stays one frame ahead so that every frame is
+            # swapped with the face detected in that same frame.
             detect_executor = ThreadPoolExecutor(max_workers=1)
-            pending_detect = None
             use_pipeline = not modules.globals.many_faces
 
-            while True:
+            def read_frame() -> Any:
                 raw = reader.stdout.read(frame_size)
                 if len(raw) != frame_size:
-                    break
-
-                frame = np.frombuffer(raw, dtype=np.uint8).reshape(
+                    return None
+                return np.frombuffer(raw, dtype=np.uint8).reshape(
                     (height, width, 3)
                 ).copy()
 
-                # Get the detection result for THIS frame
+            frame = read_frame()
+            pending_detect = None
+            if use_pipeline and frame is not None:
+                pending_detect = detect_executor.submit(get_one_face, frame)
+
+            while frame is not None:
+                next_frame = read_frame()
+
                 if use_pipeline:
-                    if pending_detect is not None:
-                        target_face = pending_detect.result()
-                    else:
-                        target_face = get_one_face(frame)
-                    # Start detecting on THIS frame eagerly — the result
-                    # will be used for the next iteration.  At video
-                    # frame rates the face barely moves between frames.
-                    # Hand the detector its own copy: the frame processors
-                    # below mutate `frame` in place (paste-back), which
-                    # would otherwise race with detection.
-                    pending_detect = detect_executor.submit(
-                        get_one_face, frame.copy())
+                    # Detection result for THIS frame.  Waiting for it
+                    # also guarantees the detector is done reading
+                    # `frame` before the processors below modify it in
+                    # place (paste-back).
+                    target_face = pending_detect.result()
+                    if next_frame is not None:
+                        # `next_frame` is only modified on the next
+                        # iteration, after this detection has finished.
+                        pending_detect = detect_executor.submit(
+                            get_one_face, next_frame)
                 else:
                     target_face = None
 
@@ -376,6 +380,7 @@ def _run_pipe_pipeline(
                 writer.stdin.write(frame.tobytes())
                 processed_count += 1
                 progress.update(1)
+                frame = next_frame
 
             detect_executor.shutdown(wait=True)
 
