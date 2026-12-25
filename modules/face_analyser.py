@@ -117,13 +117,17 @@ def _optimize_det_model(fa: Any, providers, det_size: tuple) -> None:
     )
 
 
+def masking_needs_landmarks() -> bool:
+    return modules.globals.mouth_mask or modules.globals.forehead_height < 1.0
+
+
 def _needs_landmark() -> bool:
     """Check whether any active feature requires 106-point landmarks.
 
-    Landmarks are needed by face enhancers and mouth masking, but not
+    Landmarks are needed by face enhancers and face masking, but not
     by the face swapper alone.
     """
-    if getattr(modules.globals, "mouth_mask", False):
+    if masking_needs_landmarks():
         return True
     processors = getattr(modules.globals, "frame_processors", [])
     return any(p in processors for p in
@@ -221,7 +225,7 @@ def ensure_landmarks(frame: Frame, faces: Any) -> None:
 
     The fast webcam path (detect_one_face_fast / detect_many_faces_fast)
     produces detection-only Face objects with no ``landmark_2d_106``.
-    Mouth masking needs those landmarks, so add them on demand only when
+    Face masking needs those landmarks, so add them on demand only when
     the feature is active — keeping the fast path fast otherwise.
     """
     if faces is None:

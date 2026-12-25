@@ -31,7 +31,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -63,6 +63,7 @@ from modules.face_analyser import (
     get_unique_faces_from_target_image,
     get_unique_faces_from_target_video,
     has_valid_map,
+    masking_needs_landmarks,
     reset_face_analyser,
     simplify_maps,
 )
@@ -85,8 +86,8 @@ import json
 
 # ─── constants ────────────────────────────────────────────────────────────
 
-ROOT_HEIGHT = 820
-ROOT_WIDTH = 640
+ROOT_HEIGHT = 810
+ROOT_WIDTH = 500
 
 PREVIEW_MAX_HEIGHT = 700
 PREVIEW_MAX_WIDTH = 1200
@@ -104,113 +105,88 @@ POPUP_LIVE_SCROLL_WIDTH = 870
 POPUP_LIVE_SCROLL_HEIGHT = 700
 
 MAPPER_PREVIEW_SIZE = 100
-SOURCE_TARGET_PREVIEW_SIZE = 200
+THUMBNAIL_SIZE = (640, 640)
 
 
-# ─── modern dark stylesheet ───────────────────────────────────────────────
+# ─── Simple view ─────────────────────────────────────────────────────────
 
 QSS = """
-QMainWindow, QDialog { background-color: #1e1e1e; color: #e6e6e6; }
-QWidget { color: #e6e6e6; font-family: "Segoe UI", "SF Pro Display", "Helvetica Neue", Arial, sans-serif; font-size: 11pt; }
-
+QWidget {
+    color: #e4e4ef;
+    font-family: "Segoe UI", "Noto Sans", Arial, sans-serif;
+    font-size: 12px;
+}
+QMainWindow, QDialog, QWidget#simple, QWidget#mapper, QScrollArea, QStatusBar, QWidget#preview {
+    background-color: #1e1e2e;
+}
 QGroupBox {
-    background-color: #262626;
-    border: 1px solid #333333;
-    border-radius: 10px;
-    margin-top: 14px;
-    padding-top: 18px;
+    border: 1px solid #3a3a52;
+    border-radius: 6px;
+    margin-top: 9px;
+    padding-top: 4px;
+    color: #7a9fff;
     font-weight: 600;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
     subcontrol-position: top left;
-    padding: 0 8px;
-    color: #9ec5ff;
+    left: 8px;
+    padding: 0 5px;
+    color: #91afff;
 }
-
-QPushButton {
-    background-color: #2d6cdf;
-    color: white;
-    border: none;
-    border-radius: 8px;
-    padding: 8px 16px;
-    font-weight: 600;
+QPushButton, QComboBox, QComboBox QAbstractItemView, QToolTip {
+    background-color: #242438;
+    selection-background-color: #364a82;
+    border: 1px solid #3a3a52;
+    border-radius: 4px;
+    padding: 4px 8px;
 }
-QPushButton:hover  { background-color: #3a7af0; }
-QPushButton:pressed{ background-color: #1d57c2; }
-QPushButton:disabled { background-color: #444; color: #888; }
-QPushButton#secondary {
-    background-color: #3a3a3a;
+QPushButton, QComboBox { min-height: 20px; }
+QPushButton:hover, QComboBox:hover { border-color: #5a5a7a; background-color: #2e2e42; }
+QPushButton:focus, QComboBox:focus, QSlider:focus { border: 1px solid #7a9fff; }
+QPushButton:pressed { background-color: #364a82; }
+QPushButton#primary { background-color: #4caf50; color: #101b11; font-weight: bold; }
+QPushButton#primary:hover { background-color: #66c66a; }
+QPushButton#primary:pressed { background-color: #409a44; }
+QPushButton#exit { background: transparent; border: none; color: #b7bdd6; padding: 0 6px; }
+QPushButton#exit:hover { color: #ffaaa5; background: #392735; }
+QPushButton#icon { font-size: 17px; padding: 0; }
+QPushButton:disabled, QPushButton#primary:disabled, QComboBox:disabled {
+    color: #a5aac0;
+    background: #2e2e42;
 }
-QPushButton#secondary:hover { background-color: #4a4a4a; }
-QPushButton#danger { background-color: #c2412d; }
-QPushButton#danger:hover  { background-color: #d8523c; }
-
-QComboBox {
-    background-color: #2a2a2a;
-    border: 1px solid #404040;
-    border-radius: 6px;
-    padding: 6px 10px;
-    min-height: 24px;
+QCheckBox { spacing: 7px; color: #eef2ff; }
+QCheckBox::indicator { width: 16px; height: 16px; }
+QCheckBox::indicator:unchecked {
+    width: 14px; height: 14px;
+    background: #1b2030;
+    border: 1px solid #acc2ff;
+    border-radius: 2px;
 }
-QComboBox:hover { border-color: #2d6cdf; }
-QComboBox QAbstractItemView {
-    background-color: #2a2a2a;
-    selection-background-color: #2d6cdf;
-    border: 1px solid #404040;
-}
-
-QCheckBox {
-    spacing: 8px;
-    padding: 4px 0;
-}
-QCheckBox::indicator {
-    width: 36px; height: 18px;
-    border-radius: 9px;
-    background-color: #3a3a3a;
-}
-QCheckBox::indicator:checked {
-    background-color: #2d6cdf;
-}
-
-QSlider::groove:horizontal {
-    height: 6px;
-    background: #3a3a3a;
-    border-radius: 3px;
-}
+QCheckBox::indicator:unchecked:hover { background: #364a82; }
+QSlider:horizontal { min-height: 18px; border: 1px solid transparent; }
+QSlider::groove:horizontal { height: 4px; background: #3a3a52; border-radius: 2px; }
 QSlider::handle:horizontal {
-    background: #ffffff;
-    width: 16px; height: 16px;
-    margin: -5px 0;
+    background: #7a9fff;
+    width: 12px;
+    margin: -4px 0;
+    border-radius: 6px;
+}
+QSlider::sub-page:horizontal { background: #7a9fff; border-radius: 2px; }
+QLabel#imageDrop, QLabel#mappedFace {
+    background: #242438;
+    border: 1px solid #3a3a52;
     border-radius: 8px;
-    border: 1px solid #cccccc;
+    color: #b7bdd6;
+    padding: 0;
 }
-QSlider::sub-page:horizontal {
-    background: #2d6cdf;
-    border-radius: 3px;
-}
-
-QLabel#imageDrop {
-    background-color: #2a2a2a;
-    border: 2px dashed #444;
-    border-radius: 8px;
-}
-QLabel#statusLabel {
-    color: #b9b9b9;
-    font-size: 10pt;
-    font-style: italic;
-}
-QLabel#linkLabel {
-    color: #6ea8ff;
-    text-decoration: underline;
-}
-
-QScrollArea { border: none; background: transparent; }
-
-QFrame#card {
-    background-color: #262626;
-    border-radius: 10px;
-}
+QLabel#value { color: #acc2ff; }
+QLabel#linkLabel { color: #7a9fff; }
+QStatusBar { border-top: 1px solid #3a3a52; }
+QStatusBar::item, QScrollArea { border: none; }
+QScrollBar:vertical { background: #1e1e2e; width: 8px; }
+QScrollBar::handle:vertical { background: #50506d; border-radius: 4px; min-height: 20px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 """
 
 
@@ -223,6 +199,10 @@ _WEBCAM_PREVIEW: Optional["WebcamPreviewWindow"] = None
 # How long to wait quietly for a live-preview worker to notice the stop flag
 # before saying so. Shutdown then keeps waiting: it has to finish.
 WORKER_SHUTDOWN_GRACE_MS = 30000
+# How long the face may go undetected before the live preview drops the last
+# async swap result. A short detector miss keeps it, so the swap resumes at
+# once instead of showing the real face for a whole inference.
+ASYNC_SWAP_FACE_LOSS_GRACE_S = 0.5
 _MAPPER: Optional["MapperDialog"] = None
 _LIVE_MAPPER: Optional["LiveMapperDialog"] = None
 _LANG: Optional[LanguageManager] = None
@@ -288,7 +268,7 @@ def _pil_to_qpixmap(image: Image.Image) -> QPixmap:
 def render_image_preview(image_path: str, size: Tuple[int, int]) -> QPixmap:
     image = Image.open(image_path)
     if size:
-        image = ImageOps.fit(image, size, Image.LANCZOS)
+        image = ImageOps.contain(ImageOps.exif_transpose(image), size, Image.LANCZOS)
     return _pil_to_qpixmap(image)
 
 
@@ -304,7 +284,7 @@ def render_video_preview(
             return None
         image = Image.fromarray(gpu_cvt_color(frame, cv2.COLOR_BGR2RGB))
         if size:
-            image = ImageOps.fit(image, size, Image.LANCZOS)
+            image = ImageOps.contain(image, size, Image.LANCZOS)
         return _pil_to_qpixmap(image)
     finally:
         capture.release()
@@ -327,9 +307,11 @@ def save_switch_states():
         "live_resizable": modules.globals.live_resizable,
         "fp_ui": modules.globals.fp_ui,
         "show_fps": modules.globals.show_fps,
+        "live_async_swap": modules.globals.live_async_swap,
         "mouth_mask": modules.globals.mouth_mask,
         "show_mouth_mask_box": modules.globals.show_mouth_mask_box,
         "mouth_mask_size": modules.globals.mouth_mask_size,
+        "forehead_height": modules.globals.forehead_height,
         "capture_resolution": list(modules.globals.capture_resolution),
         "det_size": modules.globals.det_size,
     }
@@ -356,11 +338,16 @@ def load_switch_states():
         modules.globals.live_resizable = state.get("live_resizable", False)
         modules.globals.fp_ui = state.get("fp_ui", {"face_enhancer": False})
         modules.globals.show_fps = state.get("show_fps", False)
+        modules.globals.live_async_swap = state.get("live_async_swap", False)
         # Mouth mask always starts disabled (slider at 0) on launch,
         # regardless of the persisted value — enable it explicitly each session.
         modules.globals.mouth_mask_size = 0.0
         modules.globals.mouth_mask = False
         modules.globals.show_mouth_mask_box = False
+        height = state.get("forehead_height", 1.0)
+        modules.globals.forehead_height = (
+            float(height) if type(height) in (int, float) and 0 <= height <= 1 else 1.0
+        )
         # Validate persisted camera settings before trusting them — a hand-
         # edited/corrupt file shouldn't push a bad size into cv2/insightface.
         res = state.get("capture_resolution")
@@ -458,37 +445,94 @@ def get_available_cameras() -> Tuple[List[int], List[str]]:
 # ─── main window ─────────────────────────────────────────────────────────
 
 
-def _make_image_drop(text: str, size: Tuple[int, int]) -> QLabel:
-    label = QLabel(text)
-    label.setObjectName("imageDrop")
-    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    label.setFixedSize(size[0], size[1])
-    label.setText(text)
-    return label
+class _MediaGroup(QGroupBox):
+    """Accept one local file anywhere in the source or target panel."""
+
+    dropped = Signal(str)
+
+    def __init__(self, title: str, allow_video: bool = False):
+        super().__init__(title)
+        self.setAcceptDrops(True)
+        self.allow_video = allow_video
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if len(urls) == 1 and urls[0].isLocalFile():
+            path = urls[0].toLocalFile()
+            if is_image(path) or (self.allow_video and is_video(path)):
+                event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        self.dropped.emit(event.mimeData().urls()[0].toLocalFile())
+        event.acceptProposedAction()
 
 
-class _Switch(QWidget):
-    """Compact toggle switch with label + optional tooltip."""
+class _MediaLabel(QLabel):
+    """Fit the thumbnail to its panel without cropping or distorting the selection."""
 
-    toggled = Signal(bool)
-
-    def __init__(self, text: str, initial: bool, tooltip: str = ""):
+    def __init__(self, placeholder: str, video: bool):
         super().__init__()
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self._checkbox = QCheckBox(text)
-        self._checkbox.setChecked(initial)
-        self._checkbox.toggled.connect(self.toggled.emit)
-        if tooltip:
-            self._checkbox.setToolTip(tooltip)
-        layout.addWidget(self._checkbox)
-        layout.addStretch(1)
+        self.setObjectName("imageDrop")
+        self.setAccessibleName(placeholder)
+        self.setMinimumSize(140, 120)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self._placeholder = placeholder
+        self._allow_video = video
+        self._pixmap = QPixmap()
 
-    def isChecked(self) -> bool:
-        return self._checkbox.isChecked()
+    def setPixmap(self, pixmap: QPixmap) -> None:
+        self._pixmap = pixmap
+        self.update()
 
-    def setChecked(self, value: bool) -> None:
-        self._checkbox.setChecked(value)
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        bounds = self.rect().adjusted(5, 5, -5, -5)
+        if not self._pixmap.isNull():
+            size = self._pixmap.size().scaled(bounds.size(), Qt.AspectRatioMode.KeepAspectRatio)
+            bounds.setSize(size)
+            bounds.moveCenter(self.rect().center())
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(bounds, self._pixmap)
+            return
+
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#91afff"), 2))
+        painter.translate(bounds.center())
+        if self._allow_video:
+            painter.drawRoundedRect(-17, -27, 34, 26, 4, 4)
+            painter.drawEllipse(-11, -22, 4, 4)
+            painter.drawLine(-16, -6, -6, -13)
+            painter.drawLine(-6, -13, -2, -10)
+            painter.drawLine(-2, -10, 7, -19)
+            painter.drawLine(7, -19, 16, -10)
+        else:
+            painter.drawEllipse(-7, -29, 14, 14)
+            painter.drawArc(-14, -11, 28, 22, 0, 180 * 16)
+        painter.resetTransform()
+        painter.setPen(QColor("#c0c7dd"))
+        bounds.setTop(bounds.center().y() + 10)
+        painter.drawText(bounds, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop |
+                         Qt.TextFlag.TextWordWrap, self._placeholder)
+
+
+class _ComboBox(QComboBox):
+    def wheelEvent(self, event):
+        # Let scrolling reach the surrounding settings panel.
+        event.ignore()
+
+
+class _Slider(QSlider):
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class _Switch(QCheckBox):
+    def __init__(self, text: str, initial: bool, tooltip: str = ""):
+        super().__init__(text)
+        self.setChecked(initial)
+        self.setToolTip(tooltip)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
 
 
 class MainWindow(QMainWindow):
@@ -501,150 +545,147 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(
             f"{modules.metadata.name} {modules.metadata.version} {modules.metadata.edition}"
         )
-        self.setMinimumSize(ROOT_WIDTH, ROOT_HEIGHT)
-        self.resize(ROOT_WIDTH, ROOT_HEIGHT)
+        self.setMinimumSize(420, 420)
+        self.resize(ROOT_WIDTH, min(ROOT_HEIGHT, self.screen().availableGeometry().height() - 64))
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self.setCentralWidget(scroll)
         root = QWidget()
-        self.setCentralWidget(root)
+        root.setObjectName("simple")
+        scroll.setWidget(root)
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
-
-        # Source/Target row
-        layout.addLayout(self._build_image_row())
-
-        # Options grid
-        layout.addWidget(self._build_options_card())
-
-        # Sliders card
-        layout.addWidget(self._build_sliders_card())
-
-        # Action buttons
-        layout.addLayout(self._build_action_row())
-
-        # Camera selection
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(5)
+        layout.addLayout(self._build_image_row(), 1)
+        layout.addWidget(self._build_swapper_card())
+        layout.addWidget(self._build_enhancer_card())
+        layout.addWidget(self._build_masking_card())
+        layout.addWidget(self._build_action_card())
         layout.addWidget(self._build_camera_card())
 
-        # Status & footer
-        self._status_label = QLabel("")
-        self._status_label.setObjectName("statusLabel")
-        self._status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self._status_label)
-
-        footer = QLabel("Deep Live Cam")
+        self.statusBar().showMessage(_("Ready"))
+        footer = QLabel("deeplivecam.net")
         footer.setObjectName("linkLabel")
-        footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
         footer.setCursor(Qt.CursorShape.PointingHandCursor)
         footer.mousePressEvent = lambda _e: webbrowser.open("https://deeplivecam.net")
-        layout.addWidget(footer)
-
-    # ── image row ────────────────────────────────────────────────────────
+        self.statusBar().addPermanentWidget(footer)
+        self.btn_destroy = QPushButton(_("Exit"))
+        self.btn_destroy.setObjectName("exit")
+        self.btn_destroy.setToolTip(_("Stop processing and close the application"))
+        self.btn_destroy.clicked.connect(self.close)
+        self.statusBar().addPermanentWidget(self.btn_destroy)
 
     def _build_image_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
-        row.setSpacing(16)
+        row.setSpacing(6)
 
-        # Source column
-        src_col = QVBoxLayout()
-        self.source_label = _make_image_drop(_("Source face"), (200, 200))
-        src_col.addWidget(self.source_label, alignment=Qt.AlignmentFlag.AlignCenter)
-        src_row = QHBoxLayout()
-        self.btn_select_source = QPushButton(_("Select a face"))
-        self.btn_select_source.setToolTip(
-            _("Choose the source face image to swap onto the target")
+        def panel(title, placeholder, button_text, select, load, allow_video=False):
+            group = _MediaGroup(_(title), allow_video)
+            group.dropped.connect(load)
+            layout = QVBoxLayout(group)
+            label = _MediaLabel(_(placeholder), allow_video)
+            layout.addWidget(label, 1)
+            buttons = QHBoxLayout()
+            button = QPushButton(_(button_text))
+            button.clicked.connect(select)
+            buttons.addWidget(button, 1)
+            layout.addLayout(buttons)
+            return group, label, button, buttons
+
+        source, self.source_label, self.btn_select_source, buttons = panel(
+            "Source Face", "Drop a face image", "Select a face",
+            self._on_select_source, self._load_source,
         )
-        self.btn_select_source.clicked.connect(self._on_select_source)
-        self.btn_random_face = QPushButton("🔄")
-        self.btn_random_face.setObjectName("secondary")
-        self.btn_random_face.setFixedWidth(40)
-        self.btn_random_face.setToolTip(
-            _("Get a random face from thispersondoesnotexist.com")
-        )
+        self.btn_select_source.setToolTip(_("Choose the source face image to swap onto the target"))
+        self.btn_random_face = QPushButton("✨")
+        self.btn_random_face.setObjectName("icon")
+        self.btn_random_face.setFixedSize(40, 30)
+        self.btn_random_face.setToolTip(_("Get a random face from thispersondoesnotexist.com"))
         self.btn_random_face.clicked.connect(self._on_random_face)
-        src_row.addWidget(self.btn_select_source)
-        src_row.addWidget(self.btn_random_face)
-        src_col.addLayout(src_row)
+        buttons.addWidget(self.btn_random_face)
 
-        # Swap button column
-        swap_col = QVBoxLayout()
-        swap_col.addStretch(1)
         self.btn_swap = QPushButton("↔")
-        self.btn_swap.setObjectName("secondary")
-        self.btn_swap.setFixedSize(44, 44)
+        self.btn_swap.setObjectName("icon")
+        self.btn_swap.setFixedSize(36, 30)
         self.btn_swap.setToolTip(_("Swap source and target images"))
         self.btn_swap.clicked.connect(self._on_swap_paths)
-        swap_col.addWidget(self.btn_swap, alignment=Qt.AlignmentFlag.AlignCenter)
-        swap_col.addStretch(1)
 
-        # Target column
-        tgt_col = QVBoxLayout()
-        self.target_label = _make_image_drop(_("Target"), (200, 200))
-        tgt_col.addWidget(self.target_label, alignment=Qt.AlignmentFlag.AlignCenter)
-        self.btn_select_target = QPushButton(_("Select a target"))
-        self.btn_select_target.setToolTip(
-            _("Choose the target image or video to apply face swap to")
+        target, self.target_label, self.btn_select_target, _buttons = panel(
+            "Target Face", "Drop an image or video", "Select a target",
+            self._on_select_target, self._load_target, allow_video=True,
         )
-        self.btn_select_target.clicked.connect(self._on_select_target)
-        tgt_col.addWidget(self.btn_select_target)
-
-        row.addLayout(src_col)
-        row.addLayout(swap_col)
-        row.addLayout(tgt_col)
+        self.btn_select_target.setToolTip(_("Choose the target image or video to apply face swap to"))
+        row.addWidget(source, 1)
+        row.addWidget(self.btn_swap)
+        row.addWidget(target, 1)
         return row
 
-    # ── options card ─────────────────────────────────────────────────────
+    def _switch(self, field, label, tip):
+        switch = _Switch(_(label), getattr(modules.globals, field), _(tip))
 
-    def _build_options_card(self) -> QGroupBox:
-        card = QGroupBox(_("Options"))
-        grid = QGridLayout(card)
-        grid.setHorizontalSpacing(20)
-        grid.setVerticalSpacing(6)
+        def apply(checked):
+            setattr(modules.globals, field, checked)
+            save_switch_states()
 
-        def make(field, label, tip):
-            sw = _Switch(_(label), getattr(modules.globals, field), _(tip))
-            sw.toggled.connect(
-                lambda v, f=field: (
-                    setattr(modules.globals, f, v),
-                    save_switch_states(),
-                )
-            )
-            return sw
+        switch.toggled.connect(apply)
+        return switch
 
-        self.sw_keep_fps = make("keep_fps", "Keep fps",
-                                "Output video keeps the original frame rate")
-        self.sw_keep_audio = make("keep_audio", "Keep audio",
-                                  "Copy audio track from the source video to output")
-        self.sw_keep_frames = make("keep_frames", "Keep frames",
-                                   "Keep extracted frames on disk after processing")
-        self.sw_many_faces = make("many_faces", "Many faces",
-                                  "Swap every detected face, not just the primary one")
-        self.sw_poisson = make("poisson_blend", "Poisson Blend",
-                               "Blend face edges smoothly using Poisson blending")
-        self.sw_color_fix = make("color_correction", "Fix Blueish Cam",
-                                 "Fix blue/green color cast from some webcams")
-        self.sw_show_fps = make("show_fps", "Show FPS",
-                                "Display frames-per-second counter on the live preview")
+    def _build_swapper_card(self) -> QGroupBox:
+        card = QGroupBox(_("Face Swapper"))
+        layout = QVBoxLayout(card)
+        grid = QGridLayout()
+        grid.setVerticalSpacing(5)
+        layout.addLayout(grid)
 
-        # Map faces is special — closes mapper when toggled off.
-        self.sw_map_faces = _Switch(_("Map faces"), modules.globals.map_faces,
-                                    _("Manually assign which source face maps to which target face"))
+        self.sw_map_faces = _Switch(
+            _("Map faces"), modules.globals.map_faces,
+            _("Manually assign which source face maps to which target face")
+        )
         self.sw_map_faces.toggled.connect(self._on_map_faces_toggled)
+        self.sw_many_faces = self._switch(
+            "many_faces", "Many faces", "Swap every detected face, not just the primary one"
+        )
+        self.sw_poisson = self._switch(
+            "poisson_blend", "Poisson Blend", "Blend face edges smoothly using Poisson blending"
+        )
+        self.sw_color_fix = self._switch(
+            "color_correction", "Fix Blueish Cam", "Fix blue/green color cast from some webcams"
+        )
+        items = [self.sw_map_faces, self.sw_many_faces, self.sw_poisson, self.sw_color_fix]
+        for i, widget in enumerate(items):
+            grid.addWidget(widget, i // 2, i % 2)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
 
-        # Layout: 2 columns of switches
-        items = [
-            self.sw_keep_fps, self.sw_keep_audio,
-            self.sw_keep_frames, self.sw_many_faces,
-            self.sw_map_faces, self.sw_show_fps,
-            self.sw_poisson, self.sw_color_fix,
-        ]
-        for i, w in enumerate(items):
-            grid.addWidget(w, i // 2, i % 2)
+        self.s_transparency = self._add_slider(
+            layout, "Opacity", 100, round(modules.globals.opacity * 100),
+            lambda n: self._on_transparency_change(n / 100),
+            "Blend between original and swapped face (0% = original, 100% = fully swapped)",
+        )
+        self.s_transparency.valueChanged.connect(self._style_opacity)
+        self._style_opacity(self.s_transparency.value())
+        self.s_sharpness = self._add_slider(
+            layout, "Sharpness", 50, round(modules.globals.sharpness * 10),
+            lambda n: self._on_sharpness_change(n / 10), "Sharpen the enhanced face output",
+            display=lambda n: f"{n / 10:.1f}",
+        )
+        return card
 
-        # Face enhancer dropdown
-        enhancer_label = QLabel(_("Face Enhancer:"))
-        grid.addWidget(enhancer_label, len(items) // 2, 0)
+    def _style_opacity(self, percent: int) -> None:
+        color = QColor.fromHsv(round(122 * percent / 100), 145, 207).name()
+        self.s_transparency.setStyleSheet(
+            f"QSlider::handle:horizontal, QSlider::sub-page:horizontal {{ background: {color}; }}"
+        )
 
-        self.cb_enhancer = QComboBox()
+    def _build_enhancer_card(self) -> QGroupBox:
+        card = QGroupBox(_("Face Enhancer"))
+        layout = QHBoxLayout(card)
+        label = QLabel(_("Model"))
+        label.setMinimumWidth(85)
+        layout.addWidget(label)
+        self.cb_enhancer = _ComboBox()
+        label.setBuddy(self.cb_enhancer)
         self.cb_enhancer.addItems(["None", "GFPGAN", "GPEN-512", "GPEN-256"])
         initial = "None"
         if modules.globals.fp_ui.get("face_enhancer", False):
@@ -656,106 +697,99 @@ class MainWindow(QMainWindow):
         self.cb_enhancer.setCurrentText(initial)
         self.cb_enhancer.currentTextChanged.connect(self._on_enhancer_change)
         self.cb_enhancer.setToolTip(_("Select a face enhancement model (None = no enhancement)"))
-        grid.addWidget(self.cb_enhancer, len(items) // 2, 1)
-
+        layout.addWidget(self.cb_enhancer, 1)
         return card
 
-    # ── sliders card ─────────────────────────────────────────────────────
+    def _add_slider(self, layout, title, maximum, initial, change, tip, display=lambda n: f"{n}%"):
+        row = QHBoxLayout()
+        label = QLabel(_(title))
+        label.setMinimumWidth(85)
+        slider = _Slider(Qt.Orientation.Horizontal)
+        label.setToolTip(_(tip))
+        slider.setRange(0, maximum)
+        slider.setValue(initial)
+        slider.setAccessibleName(_(title))
+        slider.setToolTip(_(tip))
+        value = QLabel(display(initial))
+        value.setObjectName("value")
+        value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        value.setFixedWidth(40)
+        slider.valueChanged.connect(lambda n: value.setText(display(n)))
+        slider.valueChanged.connect(change)
+        slider.valueChanged.connect(self._schedule_preview)
+        row.addWidget(label)
+        row.addWidget(slider, 1)
+        row.addWidget(value)
+        layout.addLayout(row)
+        return slider
 
-    def _build_sliders_card(self) -> QGroupBox:
-        card = QGroupBox(_("Refinement"))
-        grid = QGridLayout(card)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(10)
-
-        def slider(min_v, max_v, default, denom, on_change):
-            s = QSlider(Qt.Orientation.Horizontal)
-            s.setRange(int(min_v * denom), int(max_v * denom))
-            s.setValue(int(default * denom))
-            s.valueChanged.connect(lambda iv: on_change(iv / denom))
-            return s
-
-        # Transparency
-        grid.addWidget(QLabel(_("Transparency")), 0, 0)
-        self.s_transparency = slider(0.0, 1.0, 1.0, 100, self._on_transparency_change)
-        self.s_transparency.setToolTip(
-            _("Blend between original and swapped face (0% = original, 100% = fully swapped)")
+    def _build_masking_card(self) -> QGroupBox:
+        card = QGroupBox(_("Face Masking"))
+        layout = QVBoxLayout(card)
+        self.s_mouth = self._add_slider(
+            layout, "Mouth Mask", 100, 0, self._on_mouth_mask_change,
+            "0 = use swapped mouth, 100 = expose original mouth to chin area",
         )
-        grid.addWidget(self.s_transparency, 0, 1)
-
-        # Sharpness
-        grid.addWidget(QLabel(_("Sharpness")), 1, 0)
-        self.s_sharpness = slider(0.0, 5.0, 0.0, 10, self._on_sharpness_change)
-        self.s_sharpness.setToolTip(_("Sharpen the enhanced face output"))
-        grid.addWidget(self.s_sharpness, 1, 1)
-
-        # Mouth mask — always starts at 0 (disabled) on launch
-        grid.addWidget(QLabel(_("Mouth Mask")), 2, 0)
-        self.s_mouth = slider(0.0, 100.0, 0.0, 1,
-                              self._on_mouth_mask_change)
         self.s_mouth.sliderPressed.connect(self._on_mouth_mask_pressed)
         self.s_mouth.sliderReleased.connect(self._on_mouth_mask_released)
-        self.s_mouth.setToolTip(
-            _("0 = use swapped mouth, 100 = expose original mouth to chin area")
+        self.s_forehead = self._add_slider(
+            layout, "Forehead", 100, round(100 * (1 - modules.globals.forehead_height)),
+            self._on_forehead_change, "Move right to keep more of the original hairline and forehead.",
         )
-        grid.addWidget(self.s_mouth, 2, 1)
+        self.s_forehead.sliderReleased.connect(save_switch_states)
         return card
 
-    # ── action row ───────────────────────────────────────────────────────
-
-    def _build_action_row(self) -> QHBoxLayout:
+    def _build_action_card(self) -> QGroupBox:
+        card = QGroupBox(_("Video Swapping"))
+        layout = QVBoxLayout(card)
+        options = QHBoxLayout()
+        self.sw_keep_fps = self._switch("keep_fps", "Keep fps", "Output video keeps the original frame rate")
+        self.sw_keep_audio = self._switch("keep_audio", "Keep audio", "Copy the audio track to the output")
+        self.sw_keep_frames = self._switch("keep_frames", "Keep frames", "Keep extracted frames after processing")
+        for option in (self.sw_keep_fps, self.sw_keep_audio, self.sw_keep_frames):
+            options.addWidget(option, 1)
+        layout.addLayout(options)
         row = QHBoxLayout()
+        layout.addLayout(row)
         self.btn_start = QPushButton(_("Start"))
+        self.btn_start.setObjectName("primary")
         self.btn_start.setToolTip(_("Begin processing the target image/video with selected face"))
         self.btn_start.clicked.connect(self._on_start)
 
-        self.btn_destroy = QPushButton(_("Destroy"))
-        self.btn_destroy.setObjectName("danger")
-        self.btn_destroy.setToolTip(_("Stop processing and close the application"))
-        self.btn_destroy.clicked.connect(lambda: self._destroy_cb())
-
         self.btn_preview = QPushButton(_("Preview"))
-        self.btn_preview.setObjectName("secondary")
         self.btn_preview.setToolTip(_("Show/hide a preview of the processed output"))
         self.btn_preview.clicked.connect(self._on_toggle_preview)
 
-        row.addWidget(self.btn_start)
-        row.addWidget(self.btn_destroy)
-        row.addWidget(self.btn_preview)
-        return row
-
-    # ── camera card ──────────────────────────────────────────────────────
+        row.addWidget(self.btn_start, 1)
+        row.addWidget(self.btn_preview, 1)
+        return card
 
     def _build_camera_card(self) -> QGroupBox:
-        card = QGroupBox(_("Camera"))
+        card = QGroupBox(_("Live Settings"))
         grid = QGridLayout(card)
-        grid.setHorizontalSpacing(12)
+        grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(6)
 
-        # Row 0: camera selector + Live button
-        grid.addWidget(QLabel(_("Select Camera:")), 0, 0)
-        self._camera_indices, self._camera_names = get_available_cameras()
-
-        self.cb_camera = QComboBox()
-        if not self._camera_names or self._camera_names[0] == "No cameras found":
-            self.cb_camera.addItem("No cameras found")
-            self.cb_camera.setEnabled(False)
-            cam_ok = False
-        else:
-            self.cb_camera.addItems(self._camera_names)
-            cam_ok = True
+        self.cb_camera = _ComboBox()
+        self.cb_camera.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.cb_camera.setToolTip(_("Select which camera to use for live mode"))
-        grid.addWidget(self.cb_camera, 0, 1)
+        grid.addWidget(self.cb_camera, 0, 0, 1, 4)
+
+        self.btn_refresh = QPushButton("⟳")
+        self.btn_refresh.setObjectName("icon")
+        self.btn_refresh.setFixedSize(32, 30)
+        self.btn_refresh.setToolTip(_("Refresh cameras"))
+        self.btn_refresh.clicked.connect(self._refresh_cameras)
+        grid.addWidget(self.btn_refresh, 0, 4, alignment=Qt.AlignmentFlag.AlignRight)
 
         self.btn_live = QPushButton(_("Live"))
-        self.btn_live.setEnabled(cam_ok)
+        self.btn_live.setObjectName("primary")
         self.btn_live.setToolTip(_("Start real-time face swap using webcam"))
         self.btn_live.clicked.connect(self._on_live)
-        grid.addWidget(self.btn_live, 0, 2)
+        self._refresh_cameras()
 
-        # Row 1: capture resolution
         grid.addWidget(QLabel(_("Resolution:")), 1, 0)
-        self.cb_resolution = QComboBox()
+        self.cb_resolution = _ComboBox()
         # 640x480 is native on virtually every webcam and the safest 30fps
         # mode on USB 2.0. Higher tiers are 16:9 and useful when the camera
         # supports them natively (DSLR + capture card, USB 3.0 webcams).
@@ -779,11 +813,9 @@ class MainWindow(QMainWindow):
             "30fps choice. qHD often works too. HD/FHD typically drop to "
             "~10fps on USB 2.0 webcams due to isochronous bandwidth limits."
         ))
-        grid.addWidget(self.cb_resolution, 1, 1, 1, 2)
-
-        # Row 2: face detection size
-        grid.addWidget(QLabel(_("Det size:")), 2, 0)
-        self.cb_det_size = QComboBox()
+        grid.addWidget(self.cb_resolution, 1, 1)
+        grid.addWidget(QLabel(_("Det size:")), 1, 2)
+        self.cb_det_size = _ComboBox()
         self._det_size_options = [160, 320, 640]
         for v in self._det_size_options:
             self.cb_det_size.addItem(f"{v} x {v}")
@@ -802,10 +834,35 @@ class MainWindow(QMainWindow):
             "Face detection input resolution. Lower = faster, less accurate at "
             "distance. Changes take effect on next face analyser init."
         ))
-        grid.addWidget(self.cb_det_size, 2, 1, 1, 2)
+        grid.addWidget(self.cb_det_size, 1, 3, 1, 2)
 
-        grid.setColumnStretch(1, 1)
+        self.sw_async_swap = self._switch(
+            "live_async_swap", "Async swap",
+            "Run the swap model in the background so the live preview stays "
+            "responsive when the model is slow (CPU, Apple Silicon, older "
+            "GPUs). The face follows the head's position on every frame, but "
+            "expressions update only as fast as the model runs — on a slow "
+            "CPU the face can lag a second or more behind the preview. "
+            "Single-face mode only: not used with Many faces or Map faces.",
+        )
+        self.sw_show_fps = self._switch("show_fps", "Show FPS", "Display the frame rate in Live")
+        toggles = QHBoxLayout()
+        toggles.addWidget(self.sw_show_fps, 1)
+        toggles.addWidget(self.sw_async_swap, 1)
+        grid.addLayout(toggles, 2, 0, 1, 5)
+        grid.addWidget(self.btn_live, 3, 0, 1, 5)
+        grid.setColumnStretch(1, 2)
+        grid.setColumnStretch(3, 1)
         return card
+
+    def _refresh_cameras(self) -> None:
+        previous = self.cb_camera.currentText()
+        self._camera_indices, names = get_available_cameras()
+        self.cb_camera.clear()
+        self.cb_camera.addItems(names if self._camera_indices else [_("No cameras found")])
+        self.cb_camera.setCurrentText(previous)
+        self.cb_camera.setEnabled(bool(self._camera_indices))
+        self.btn_live.setEnabled(bool(self._camera_indices))
 
     def _on_resolution_change(self, idx: int) -> None:
         if 0 <= idx < len(self._resolution_options):
@@ -834,56 +891,51 @@ class MainWindow(QMainWindow):
     # ── slot handlers ────────────────────────────────────────────────────
 
     def set_status(self, text: str) -> None:
-        self._status_label.setText(text)
+        self.statusBar().showMessage(text)
+        self.statusBar().setToolTip(text)
 
     def _on_select_source(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self, _("Select a source image"), _RECENT_SOURCE_DIR or "", _IMAGE_FILE_FILTER,
+        )
+        if path:
+            self._load_source(path)
+
+    def _load_source(self, path: str) -> None:
         global _RECENT_SOURCE_DIR
+        try:
+            pixmap = render_image_preview(path, THUMBNAIL_SIZE)
+        except (OSError, ValueError):
+            self.set_status(_("Could not read source image"))
+            return
         if _PREVIEW is not None:
             _PREVIEW.hide()
-        path, _filter = QFileDialog.getOpenFileName(
-            self, _("select an source image"),
-            _RECENT_SOURCE_DIR or "",
-            _IMAGE_FILE_FILTER,
-        )
-        if path and is_image(path):
-            modules.globals.source_path = path
-            _RECENT_SOURCE_DIR = os.path.dirname(path)
-            self.source_label.setPixmap(render_image_preview(path, (200, 200)))
-            self.source_label.setText("")
-        elif not path:
-            return
-        else:
-            modules.globals.source_path = None
-            self.source_label.clear()
-            self.source_label.setText(_("Source face"))
+        modules.globals.source_path = path
+        _RECENT_SOURCE_DIR = os.path.dirname(path)
+        self.source_label.setPixmap(pixmap)
 
     def _on_select_target(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self, _("Select a target image or video"), _RECENT_TARGET_DIR or "", _MEDIA_FILE_FILTER,
+        )
+        if path:
+            self._load_target(path)
+
+    def _load_target(self, path: str) -> None:
         global _RECENT_TARGET_DIR
+        try:
+            render = render_video_preview if is_video(path) else render_image_preview
+            pixmap = render(path, THUMBNAIL_SIZE)
+        except (OSError, ValueError, cv2.error):
+            pixmap = None
+        if pixmap is None:
+            self.set_status(_("Could not read target image or video"))
+            return
         if _PREVIEW is not None:
             _PREVIEW.hide()
-        path, _filter = QFileDialog.getOpenFileName(
-            self, _("select an target image or video"),
-            _RECENT_TARGET_DIR or "",
-            _MEDIA_FILE_FILTER,
-        )
-        if not path:
-            return
-        if is_image(path):
-            modules.globals.target_path = path
-            _RECENT_TARGET_DIR = os.path.dirname(path)
-            self.target_label.setPixmap(render_image_preview(path, (200, 200)))
-            self.target_label.setText("")
-        elif is_video(path):
-            modules.globals.target_path = path
-            _RECENT_TARGET_DIR = os.path.dirname(path)
-            pm = render_video_preview(path, (200, 200))
-            if pm:
-                self.target_label.setPixmap(pm)
-                self.target_label.setText("")
-        else:
-            modules.globals.target_path = None
-            self.target_label.clear()
-            self.target_label.setText(_("Target"))
+        modules.globals.target_path = path
+        _RECENT_TARGET_DIR = os.path.dirname(path)
+        self.target_label.setPixmap(pixmap)
 
     def _on_random_face(self) -> None:
         if _PREVIEW is not None:
@@ -907,7 +959,7 @@ class MainWindow(QMainWindow):
             try:
                 with open(staging_path, "wb") as f:
                     f.write(response.content)
-                pixmap = render_image_preview(staging_path, (200, 200))
+                pixmap = render_image_preview(staging_path, THUMBNAIL_SIZE)
                 if imread_unicode(staging_path) is None:
                     raise ValueError("downloaded image could not be decoded")
                 os.replace(staging_path, temp_path)
@@ -919,7 +971,6 @@ class MainWindow(QMainWindow):
                 raise
             modules.globals.source_path = temp_path
             self.source_label.setPixmap(pixmap)
-            self.source_label.setText("")
         except Exception as exc:
             print(f"Failed to fetch random face: {exc}")
 
@@ -934,10 +985,8 @@ class MainWindow(QMainWindow):
         _RECENT_TARGET_DIR = os.path.dirname(sp)
         if _PREVIEW is not None:
             _PREVIEW.hide()
-        self.source_label.setPixmap(render_image_preview(tp, (200, 200)))
-        self.target_label.setPixmap(render_image_preview(sp, (200, 200)))
-        self.source_label.setText("")
-        self.target_label.setText("")
+        self.source_label.setPixmap(render_image_preview(tp, THUMBNAIL_SIZE))
+        self.target_label.setPixmap(render_image_preview(sp, THUMBNAIL_SIZE))
 
     def _on_map_faces_toggled(self, value: bool) -> None:
         modules.globals.map_faces = value
@@ -961,9 +1010,8 @@ class MainWindow(QMainWindow):
 
     def _on_transparency_change(self, value: float) -> None:
         modules.globals.opacity = value
-        pct = int(value * 100)
+        pct = round(value * 100)
         if pct == 0:
-            modules.globals.fp_ui["face_enhancer"] = False
             update_status("Transparency set to 0% - Face swapping disabled.")
         elif pct == 100:
             modules.globals.face_swapper_enabled = True
@@ -975,6 +1023,15 @@ class MainWindow(QMainWindow):
     def _on_sharpness_change(self, value: float) -> None:
         modules.globals.sharpness = value
         update_status(f"Sharpness set to {value:.1f}")
+
+    def _on_forehead_change(self, percent: int) -> None:
+        modules.globals.forehead_height = (100 - percent) / 100
+        if not self.s_forehead.isSliderDown():
+            save_switch_states()
+
+    def _schedule_preview(self) -> None:
+        if _PREVIEW is not None and _PREVIEW.isVisible():
+            _PREVIEW.refresh_timer.start()
 
     def _on_mouth_mask_change(self, value: float) -> None:
         modules.globals.mouth_mask_size = value
@@ -988,6 +1045,7 @@ class MainWindow(QMainWindow):
 
     def _on_mouth_mask_released(self) -> None:
         modules.globals.show_mouth_mask_box = False
+        self._schedule_preview()
 
     def _on_start(self) -> None:
         if _MAPPER is not None and _MAPPER.isVisible():
@@ -1083,6 +1141,7 @@ def _update_tumbler(var: str, value: bool) -> None:
 class PreviewWindow(QWidget):
     def __init__(self):
         super().__init__()
+        self.setObjectName("preview")
         self.setWindowTitle(_("Preview"))
         self.resize(PREVIEW_DEFAULT_WIDTH, PREVIEW_DEFAULT_HEIGHT)
         layout = QVBoxLayout(self)
@@ -1097,6 +1156,13 @@ class PreviewWindow(QWidget):
         self._slider.setRange(0, 0)
         self._slider.valueChanged.connect(self.refresh_frame)
         layout.addWidget(self._slider)
+        # Coalesce slider drags so file inference only runs after a pause.
+        self.refresh_timer = QTimer(self, interval=150, singleShot=True)
+        self.refresh_timer.timeout.connect(self._refresh_visible_frame)
+
+    def _refresh_visible_frame(self) -> None:
+        if self.isVisible():
+            self.refresh_frame(self._slider.value())
 
     def init_for_target(self) -> None:
         if is_image(modules.globals.target_path):
@@ -1108,18 +1174,24 @@ class PreviewWindow(QWidget):
             self._slider.show()
 
     def refresh_frame(self, frame_number: int = 0) -> None:
+        self.refresh_timer.stop()
         if not (modules.globals.source_path and modules.globals.target_path):
             return
         update_status("Processing...")
-        temp_frame = get_video_frame(modules.globals.target_path, frame_number)
-        if modules.globals.nsfw_filter:
-            # get_video_frame returns RGB when Color Correction is on, but the
-            # predictor expects BGR like every other frame in the pipeline.
-            nsfw_frame = temp_frame
+        if is_image(modules.globals.target_path):
+            temp_frame = nsfw_frame = imread_unicode(modules.globals.target_path)
+        else:
+            # The scrubber is zero-based and get_video_frame is one-based.
+            temp_frame = nsfw_frame = get_video_frame(modules.globals.target_path, frame_number + 1)
             if modules.globals.color_correction and temp_frame is not None:
+                # get_video_frame returns RGB when Color Correction is on, but the
+                # predictor expects BGR like every other frame in the pipeline.
                 nsfw_frame = gpu_cvt_color(temp_frame, cv2.COLOR_RGB2BGR)
-            if check_and_ignore_nsfw(nsfw_frame):
-                return
+        if temp_frame is None:
+            update_status("Could not read target frame")
+            return
+        if modules.globals.nsfw_filter and check_and_ignore_nsfw(nsfw_frame):
+            return
         source_frame = imread_unicode(modules.globals.source_path)
         if source_frame is None:
             update_status(
@@ -1183,6 +1255,8 @@ class _ProcessingWorker(QThread):
 
     def run(self) -> None:
         frame_processors = get_frame_processors_modules(modules.globals.frame_processors)
+        async_swapper = None
+        face_lost_at = None
         source_image = None
         last_source_path = None
         reported_source_error = None
@@ -1206,11 +1280,17 @@ class _ProcessingWorker(QThread):
                 temp_frame = gpu_flip(temp_frame, 1)
 
             if not modules.globals.map_faces:
-                if (
-                    modules.globals.source_path
-                    and modules.globals.source_path != last_source_path
-                ):
-                    source_frame = imread_unicode(modules.globals.source_path)
+                source_path = modules.globals.source_path
+                if not source_path:
+                    # Clearing the selection also invalidates cached and
+                    # in-flight swaps before processing another frame.
+                    source_image = None
+                    last_source_path = None
+                    reported_source_error = None
+                    if async_swapper is not None:
+                        async_swapper.clear()
+                elif source_path != last_source_path:
+                    source_frame = imread_unicode(source_path)
                     if source_frame is None:
                         # Clear the cached path along with the image. It keeps
                         # a source that is only transiently unreadable (still
@@ -1222,13 +1302,13 @@ class _ProcessingWorker(QThread):
                         # path so it cannot flood the status line.
                         source_image = None
                         last_source_path = None
-                        if reported_source_error != modules.globals.source_path:
-                            reported_source_error = modules.globals.source_path
+                        if reported_source_error != source_path:
+                            reported_source_error = source_path
                             update_status(
-                                f"Could not read source image: {modules.globals.source_path}"
+                                f"Could not read source image: {source_path}"
                             )
                     else:
-                        last_source_path = modules.globals.source_path
+                        last_source_path = source_path
                         reported_source_error = None
                         source_image = get_one_face(source_frame)
 
@@ -1247,10 +1327,9 @@ class _ProcessingWorker(QThread):
                 elif cached_target_face is not None:
                     cached_faces = [cached_target_face]
 
-                # Fast detection skips the 2d106 landmark model, but the mouth
-                # mask needs it. Attach landmarks on demand (computed once per
-                # detection cycle — the helper no-ops if already present).
-                if modules.globals.mouth_mask and cached_faces:
+                # Fast detection skips landmarks. Attach them once per detection
+                # cycle while either mask needs them.
+                if cached_faces and masking_needs_landmarks():
                     ensure_landmarks(temp_frame, cached_faces)
 
                 for fp in frame_processors:
@@ -1279,9 +1358,16 @@ class _ProcessingWorker(QThread):
                                     swapped_bboxes.append(t_face.bbox.astype(int))
                             temp_frame = result
                         elif cached_target_face is not None:
-                            temp_frame = fp.swap_face(
-                                source_image, cached_target_face, temp_frame
-                            )
+                            if modules.globals.live_async_swap:
+                                if async_swapper is None:
+                                    async_swapper = fp.AsyncLiveSwapper()
+                                temp_frame = async_swapper.swap(
+                                    source_image, cached_target_face, temp_frame
+                                )
+                            else:
+                                temp_frame = fp.swap_face(
+                                    source_image, cached_target_face, temp_frame
+                                )
                             if (
                                 hasattr(cached_target_face, "bbox")
                                 and cached_target_face.bbox is not None
@@ -1290,8 +1376,29 @@ class _ProcessingWorker(QThread):
                         temp_frame = fp.apply_post_processing(temp_frame, swapped_bboxes)
                     else:
                         temp_frame = fp.process_frame(source_image, temp_frame)
+
+                # Once the face has been gone for a while, or async swap is
+                # switched off, the last async result is stale.
+                if cached_target_face is not None:
+                    face_lost_at = None
+                elif face_lost_at is None:
+                    face_lost_at = time.monotonic()
+                if async_swapper is not None and (
+                    not modules.globals.live_async_swap
+                    or (
+                        face_lost_at is not None
+                        and time.monotonic() - face_lost_at > ASYNC_SWAP_FACE_LOSS_GRACE_S
+                    )
+                ):
+                    async_swapper.clear()
             else:
                 modules.globals.target_path = None
+                # Single-face state goes stale while map-faces runs: resume
+                # from a fresh detection and a fresh async result.
+                cached_target_face = None
+                cached_many_faces = None
+                if async_swapper is not None:
+                    async_swapper.clear()
                 for fp in frame_processors:
                     if fp.NAME == "DLC.FACE-ENHANCER":
                         if modules.globals.fp_ui["face_enhancer"]:
@@ -1328,10 +1435,14 @@ class _ProcessingWorker(QThread):
                 except queue.Full:
                     pass
 
+        if async_swapper is not None:
+            async_swapper.close()
+
 
 class WebcamPreviewWindow(QWidget):
     def __init__(self, camera_index: int):
         super().__init__()
+        self.setObjectName("preview")
         self.setWindowTitle("Live Preview")
         self.resize(PREVIEW_DEFAULT_WIDTH, PREVIEW_DEFAULT_HEIGHT)
         layout = QVBoxLayout(self)
@@ -1439,10 +1550,19 @@ def _open_webcam_preview(camera_index: int) -> None:
 
 def _make_thumb(cv2_img: np.ndarray) -> QPixmap:
     rgb = gpu_cvt_color(cv2_img, cv2.COLOR_BGR2RGB)
-    image = Image.fromarray(rgb).resize(
-        (MAPPER_PREVIEW_SIZE, MAPPER_PREVIEW_SIZE), Image.LANCZOS
-    )
+    size = MAPPER_PREVIEW_SIZE - 6
+    image = ImageOps.contain(Image.fromarray(rgb), (size, size), Image.LANCZOS)
     return _pil_to_qpixmap(image)
+
+
+def _mapped_face(item: dict, kind: str, row: int) -> QLabel:
+    label = QLabel(f"{kind[0].upper()}-{row}")
+    label.setFixedSize(MAPPER_PREVIEW_SIZE, MAPPER_PREVIEW_SIZE)
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    label.setObjectName("mappedFace")
+    if kind in item:
+        label.setPixmap(_make_thumb(item[kind]["cv2"]))
+    return label
 
 
 class MapperDialog(QDialog):
@@ -1453,7 +1573,7 @@ class MapperDialog(QDialog):
         self._start_cb = start_cb
         self._map = mapping
         self.setWindowTitle(_("Source x Target Mapper"))
-        self.resize(POPUP_WIDTH, POPUP_HEIGHT)
+        self.resize(POPUP_WIDTH, min(POPUP_HEIGHT, self.screen().availableGeometry().height() - 64))
         layout = QVBoxLayout(self)
 
         self._scroll = QScrollArea()
@@ -1465,6 +1585,7 @@ class MapperDialog(QDialog):
         layout.addWidget(self._status)
 
         btn_submit = QPushButton(_("Submit"))
+        btn_submit.setObjectName("primary")
         btn_submit.clicked.connect(self._on_submit)
         layout.addWidget(btn_submit, alignment=Qt.AlignmentFlag.AlignCenter)
 
@@ -1475,6 +1596,7 @@ class MapperDialog(QDialog):
 
     def _rebuild(self) -> None:
         body = QWidget()
+        body.setObjectName("mapper")
         grid = QGridLayout(body)
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)
@@ -1485,27 +1607,13 @@ class MapperDialog(QDialog):
             btn.clicked.connect(lambda _c, n=row: self._select_source(n))
             grid.addWidget(btn, row, 0)
 
-            src_label = QLabel(f"S-{row}")
-            src_label.setFixedSize(MAPPER_PREVIEW_SIZE, MAPPER_PREVIEW_SIZE)
-            src_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            src_label.setStyleSheet("border: 1px dashed #555;")
-            grid.addWidget(src_label, row, 1)
-            if "source" in item:
-                src_label.setPixmap(_make_thumb(item["source"]["cv2"]))
-                src_label.setText("")
+            grid.addWidget(_mapped_face(item, "source", row), row, 1)
 
             x_label = QLabel("×")
             x_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             grid.addWidget(x_label, row, 2)
 
-            tgt_label = QLabel(f"T-{row}")
-            tgt_label.setFixedSize(MAPPER_PREVIEW_SIZE, MAPPER_PREVIEW_SIZE)
-            tgt_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            tgt_label.setStyleSheet("border: 1px solid #555;")
-            grid.addWidget(tgt_label, row, 3)
-            if "target" in item:
-                tgt_label.setPixmap(_make_thumb(item["target"]["cv2"]))
-                tgt_label.setText("")
+            grid.addWidget(_mapped_face(item, "target", row), row, 3)
 
         grid.setRowStretch(grid.rowCount(), 1)
         self._scroll.setWidget(body)
@@ -1546,7 +1654,7 @@ class LiveMapperDialog(QDialog):
         self._camera_index = camera_index
         self._map = mapping
         self.setWindowTitle(_("Source x Target Mapper"))
-        self.resize(POPUP_LIVE_WIDTH, POPUP_LIVE_HEIGHT)
+        self.resize(POPUP_LIVE_WIDTH, min(POPUP_LIVE_HEIGHT, self.screen().availableGeometry().height() - 64))
         layout = QVBoxLayout(self)
 
         self._scroll = QScrollArea()
@@ -1564,6 +1672,8 @@ class LiveMapperDialog(QDialog):
             (_("Submit"), self._on_submit),
         ):
             b = QPushButton(text)
+            if slot == self._on_submit:
+                b.setObjectName("primary")
             b.clicked.connect(slot)
             btn_row.addWidget(b)
         layout.addLayout(btn_row)
@@ -1575,6 +1685,7 @@ class LiveMapperDialog(QDialog):
 
     def _rebuild(self) -> None:
         body = QWidget()
+        body.setObjectName("mapper")
         grid = QGridLayout(body)
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)
@@ -1585,14 +1696,7 @@ class LiveMapperDialog(QDialog):
             btn_s.clicked.connect(lambda _c, n=row: self._select_face(n, "source"))
             grid.addWidget(btn_s, row, 0)
 
-            src_label = QLabel(f"S-{row}")
-            src_label.setFixedSize(MAPPER_PREVIEW_SIZE, MAPPER_PREVIEW_SIZE)
-            src_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            src_label.setStyleSheet("border: 1px dashed #555;")
-            grid.addWidget(src_label, row, 1)
-            if "source" in item:
-                src_label.setPixmap(_make_thumb(item["source"]["cv2"]))
-                src_label.setText("")
+            grid.addWidget(_mapped_face(item, "source", row), row, 1)
 
             x_label = QLabel("×")
             x_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1603,14 +1707,7 @@ class LiveMapperDialog(QDialog):
             btn_t.clicked.connect(lambda _c, n=row: self._select_face(n, "target"))
             grid.addWidget(btn_t, row, 3)
 
-            tgt_label = QLabel(f"T-{row}")
-            tgt_label.setFixedSize(MAPPER_PREVIEW_SIZE, MAPPER_PREVIEW_SIZE)
-            tgt_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            tgt_label.setStyleSheet("border: 1px dashed #555;")
-            grid.addWidget(tgt_label, row, 4)
-            if "target" in item:
-                tgt_label.setPixmap(_make_thumb(item["target"]["cv2"]))
-                tgt_label.setText("")
+            grid.addWidget(_mapped_face(item, "target", row), row, 4)
 
         grid.setRowStretch(grid.rowCount(), 1)
         self._scroll.setWidget(body)
@@ -1717,6 +1814,7 @@ def init(
         _APP = QApplication(sys.argv)
     else:
         _APP = QApplication.instance()
+    _APP.setStyle("Fusion")
     _APP.setStyleSheet(QSS)
 
     _BRIDGE = _UIBridge()

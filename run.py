@@ -12,23 +12,29 @@ os.environ["PATH"] = project_root + os.pathsep + os.environ.get("PATH", "")
 # os.add_dll_directory() is required. Also keep PATH for child processes/ffmpeg.
 if sys.platform == "win32":
     _site_packages = os.path.join(sys.prefix, "Lib", "site-packages")
-    _venv_site_packages = os.path.join(project_root, "venv", "Lib", "site-packages")
-    for _sp in (_site_packages, _venv_site_packages):
-        _candidate_dirs = []
-        _torch_lib = os.path.join(_sp, "torch", "lib")
-        if os.path.isdir(_torch_lib):
-            _candidate_dirs.append(_torch_lib)
-        _nvidia_dir = os.path.join(_sp, "nvidia")
+    _torch_lib = os.path.join(_site_packages, "torch", "lib")
+    _candidate_dirs = [_torch_lib]
+    # cu132 wheels bundle their own CUDA and cuDNN DLLs. Do not register
+    # stale cu12 wheels alongside them, especially same-named cuDNN 9 DLLs.
+    if os.path.isfile(os.path.join(_torch_lib, "cudart64_13.dll")):
+        _toolkit = os.environ.get("CUDA_PATH_V13_2")
+        if _toolkit and os.path.isdir(_toolkit):
+            os.environ["CUDA_PATH"] = os.environ["CUDA_HOME"] = _toolkit
+            _candidate_dirs.extend([os.path.join(_toolkit, "bin"), os.path.join(_toolkit, "bin", "x64")])
+    else:
+        _nvidia_dir = os.path.join(_site_packages, "nvidia")
         if os.path.isdir(_nvidia_dir):
             for _pkg in os.listdir(_nvidia_dir):
                 _bin_dir = os.path.join(_nvidia_dir, _pkg, "bin")
                 if os.path.isdir(_bin_dir):
                     _candidate_dirs.append(_bin_dir)
-        for _d in _candidate_dirs:
+    _dll_handles = []
+    for _d in reversed(_candidate_dirs):
+        if os.path.isdir(_d):
             os.environ["PATH"] = _d + os.pathsep + os.environ["PATH"]
             try:
-                os.add_dll_directory(_d)
-            except (OSError, AttributeError):
+                _dll_handles.append(os.add_dll_directory(_d))
+            except OSError:
                 pass
 
     # On Windows, register OpenVINO DLL directories so onnxruntime's
@@ -56,22 +62,16 @@ if sys.platform == "win32":
         )
 
 # On Linux, pre-load NVIDIA shared libraries (cuDNN, cuBLAS, nvrtc...) shipped
-# inside the venv via pip wheels (nvidia-cudnn-cu12, etc.). LD_LIBRARY_PATH
+# inside the active environment via pip wheels. LD_LIBRARY_PATH
 # cannot be set after Python starts, so we use ctypes.CDLL with RTLD_GLOBAL
 # instead. This makes symbols available to onnxruntime when it dlopens its
 # CUDA provider.
 if sys.platform.startswith("linux"):
     import ctypes
     import glob
-    _py_lib = f"python{sys.version_info.major}.{sys.version_info.minor}"
-    _site_packages_candidates = [
-        os.path.join(project_root, "venv", "lib", _py_lib, "site-packages"),
-        os.path.join(sys.prefix, "lib", _py_lib, "site-packages"),
-    ]
-    for _sp in _site_packages_candidates:
-        _nvidia_dir = os.path.join(_sp, "nvidia")
-        if not os.path.isdir(_nvidia_dir):
-            continue
+    import sysconfig
+    _nvidia_dir = os.path.join(sysconfig.get_path("purelib"), "nvidia")
+    if os.path.isdir(_nvidia_dir):
         for _pkg in os.listdir(_nvidia_dir):
             _lib_dir = os.path.join(_nvidia_dir, _pkg, "lib")
             if not os.path.isdir(_lib_dir):
@@ -88,7 +88,6 @@ if sys.platform.startswith("linux"):
                     ctypes.CDLL(_so, mode=ctypes.RTLD_GLOBAL)
                 except OSError:
                     pass
-        break
 
 from modules import platform_info
 platform_info.print_banner()

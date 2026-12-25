@@ -44,6 +44,7 @@ live_resizable: bool = True
 camera_input_combobox: Any | None = None # Placeholder for UI element if needed
 webcam_preview_running: bool = False
 show_fps: bool = False
+live_async_swap: bool = False    # Run the swap model off the live loop (see AsyncLiveSwapper)
 
 # System Configuration
 max_memory: int | None = None        # Memory limit in GB? (Needs clarification)
@@ -59,6 +60,7 @@ fp_ui: Dict[str, bool] = {"face_enhancer": False, "face_enhancer_gpen256": False
 face_swapper_enabled: bool = True # General toggle for the swapper processor
 opacity: float = 1.0              # Blend factor for the swapped face (0.0-1.0)
 sharpness: float = 0.0            # Sharpness enhancement for swapped face (0.0-1.0+)
+forehead_height: float = 1.0      # Fraction of forehead to swap (1 = adjustment off)
 
 # Mouth Mask Options
 mouth_mask: bool = False           # Enable mouth area masking/pasting

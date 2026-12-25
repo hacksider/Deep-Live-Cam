@@ -1,3 +1,3 @@
 name = 'Deep-Live-Cam'
-version = '2.1.5'
+version = '2.2'
 edition = 'GitHub Edition'

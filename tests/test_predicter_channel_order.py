@@ -166,6 +166,14 @@ class PreviewNsfwChannelOrderTest(unittest.TestCase):
         modules.globals.color_correction = True
         self._assert_blue(self._channels_reaching_preprocessing())
 
+    def test_blue_still_reaches_preprocessing_as_blue_with_color_correction_on(self):
+        """Stills come from imread_unicode, which is BGR whatever the setting."""
+        still = os.path.join(os.path.dirname(modules.globals.target_path), "blue.png")
+        cv2.imwrite(still, _bgr_blue())
+        modules.globals.target_path = still
+        modules.globals.color_correction = True
+        self._assert_blue(self._channels_reaching_preprocessing())
+
 
 if __name__ == "__main__":
     unittest.main()
