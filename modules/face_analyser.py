@@ -16,7 +16,7 @@ FACE_ANALYSER = None
 FACE_ANALYSER_LOCK = threading.Lock()
 
 
-class _NoFace:
+class NoFace:
     """Result of a detection that ran and found no face.
 
     Pass it as a pre-detected ``target_face`` to tell a frame processor that
@@ -31,7 +31,7 @@ class _NoFace:
         return "NO_FACE"
 
 
-NO_FACE = _NoFace()
+NO_FACE = NoFace()
 
 
 def _current_det_size() -> tuple:

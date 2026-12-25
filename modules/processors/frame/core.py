@@ -3,7 +3,7 @@ import subprocess
 import sys
 import importlib
 import inspect
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from types import ModuleType
 from typing import Any, List, Callable
 
@@ -15,6 +15,10 @@ import modules.globals
 from modules.face_analyser import NO_FACE, get_one_face
 
 FRAME_PROCESSORS_MODULES: List[ModuleType] = []
+
+# How long a failed in-memory run waits for a detection still running on the
+# detector thread before it returns and lets the caller fall back.
+DETECTION_SHUTDOWN_TIMEOUT_S = 30.0
 FRAME_PROCESSORS_INTERFACE = [
     'pre_check',
     'pre_start',
@@ -342,6 +346,7 @@ def _run_pipe_pipeline(
     use_pipeline = not modules.globals.many_faces
     accepts_target_face = [_accepts_target_face(fp) for fp in frame_processors]
     detect_executor = ThreadPoolExecutor(max_workers=1) if use_pipeline else None
+    pending_detect = None
 
     def read_frame() -> Any:
         raw = reader.stdout.read(frame_size)
@@ -361,7 +366,6 @@ def _run_pipe_pipeline(
             })
 
             frame = read_frame()
-            pending_detect = None
             if use_pipeline and frame is not None:
                 pending_detect = detect_executor.submit(get_one_face, frame)
 
@@ -416,12 +420,20 @@ def _run_pipe_pipeline(
         print(f"[DLC.CORE] In-memory processing error: {e}")
         return False
     finally:
-        # Never leave a detection running after a failure: the caller falls
+        # Do not leave a detection running after a failure: the caller falls
         # back to the disk-based pipeline, which uses the same face analyser.
-        # Queued work is cancelled and a detection already running is waited
-        # for before returning.
+        # Queued work is cancelled, and a detection already running is given
+        # a bounded time to finish so a stalled detector cannot block the
+        # fallback forever.
         if detect_executor is not None:
-            detect_executor.shutdown(wait=True, cancel_futures=True)
+            detect_executor.shutdown(wait=False, cancel_futures=True)
+            if pending_detect is not None:
+                _, still_running = wait_futures(
+                    [pending_detect], timeout=DETECTION_SHUTDOWN_TIMEOUT_S)
+                if still_running:
+                    print("[DLC.CORE] Warning: face detection did not finish "
+                          f"within {DETECTION_SHUTDOWN_TIMEOUT_S:.0f}s; "
+                          "continuing without waiting for it.")
         for proc in (reader, writer):
             if proc:
                 try:

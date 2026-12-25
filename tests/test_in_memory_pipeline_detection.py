@@ -18,6 +18,7 @@ import numpy as np
 WIDTH, HEIGHT = 2, 2
 FRAME_SIZE = WIDTH * HEIGHT * 3
 CORE_NAME = "modules.processors.frame.core"
+TIMEOUT_S = 2.0
 
 
 class _NoFace:
@@ -98,6 +99,59 @@ class _BrokenSwapper:
         raise TypeError("bug inside the processor")
 
 
+class _OverlapDetector(_Detector):
+    """Detector that, for frames after the first, signals when it starts and
+    then holds until the processor has looked at it (or a timeout)."""
+
+    def __init__(self):
+        super().__init__()
+        self.started = {v: threading.Event() for v in (2, 3, 4)}
+        self.release = {v: threading.Event() for v in (2, 3, 4)}
+        self.holding = set()
+
+    def __call__(self, frame):
+        value = int(frame[0, 0, 0])
+        if value in self.started:
+            self.holding.add(value)
+            self.started[value].set()
+            self.release[value].wait(TIMEOUT_S)
+            self.holding.discard(value)
+        return super().__call__(frame)
+
+
+class _OverlapSwapper(_Swapper):
+    """Records, for frame N, whether detection of frame N+1 was running
+    while frame N was being processed."""
+
+    def __init__(self, detector):
+        super().__init__()
+        self.detector = detector
+        self.overlapped = []
+
+    def process_frame(self, source_face, frame, target_face=None):
+        value = int(frame[0, 0, 0])
+        following = value + 1
+        if following in self.detector.started:
+            started = self.detector.started[following].wait(TIMEOUT_S)
+            # Still in progress, not merely started and already finished.
+            self.overlapped.append(started and following in self.detector.holding)
+            self.detector.release[following].set()
+        return super().process_frame(source_face, frame, target_face)
+
+
+class _HangingDetector(_Detector):
+    """Detector that never finishes for frame 2 until released."""
+
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+
+    def __call__(self, frame):
+        if int(frame[0, 0, 0]) == 2:
+            self.release.wait(TIMEOUT_S)
+        return super().__call__(frame)
+
+
 class _Popen:
     instances = []
 
@@ -175,9 +229,12 @@ class InMemoryPipelineDetectionTests(unittest.TestCase):
         _Popen.instances = []
         self.core = None
 
-    def _run(self, processors, detector=None, many_faces=False):
+    def _run(self, processors, detector=None, many_faces=False,
+             shutdown_timeout=None):
         detector = detector or _Detector()
         self.core = _load_frame_core(detector)
+        if shutdown_timeout is not None:
+            self.core.DETECTION_SHUTDOWN_TIMEOUT_S = shutdown_timeout
         with mock.patch.object(self.core.modules.globals, "many_faces", many_faces), \
                 mock.patch.object(self.core.subprocess, "Popen", _Popen), \
                 mock.patch.object(self.core.os.path, "isfile", return_value=True):
@@ -239,6 +296,19 @@ class InMemoryPipelineDetectionTests(unittest.TestCase):
         self.assertEqual(positions, [2 * FRAME_SIZE, 3 * FRAME_SIZE,
                                      4 * FRAME_SIZE, 4 * FRAME_SIZE])
 
+    def test_next_frame_is_detected_while_current_frame_is_processed(self):
+        detector = _OverlapDetector()
+        swapper = _OverlapSwapper(detector)
+        ok, _ = self._run([swapper], detector)
+
+        self.assertTrue(ok)
+        # For frames 1-3, detection of the following frame had started (and
+        # was held running) while the frame was in the processor.  A loop
+        # that detects the next frame before or after processing, instead of
+        # concurrently, records False here.
+        self.assertEqual(swapper.overlapped, [True, True, True])
+        self.assertEqual([value for value, _ in detector.calls], [1, 2, 3, 4])
+
     def test_many_faces_reads_one_frame_at_a_time(self):
         swapper = _Swapper(reader_position=self._reader_position())
         ok, detector = self._run([swapper], many_faces=True)
@@ -283,6 +353,21 @@ class InMemoryPipelineDetectionTests(unittest.TestCase):
         calls_at_return = list(detector.calls)
         time.sleep(0.1)
         self.assertEqual(detector.calls, calls_at_return)
+
+    def test_stalled_detection_does_not_block_the_fallback(self):
+        detector = _HangingDetector()
+        try:
+            started = time.monotonic()
+            ok, _ = self._run([_Swapper(fail_on=1)], detector,
+                              shutdown_timeout=0.1)
+            elapsed = time.monotonic() - started
+        finally:
+            detector.release.set()
+
+        self.assertFalse(ok)
+        # Detection of frame 2 is stuck, but the failed run returns after the
+        # bounded wait instead of waiting for it indefinitely.
+        self.assertLess(elapsed, TIMEOUT_S / 2)
 
     def test_stubbed_core_is_not_left_behind(self):
         import modules.processors.frame as frame_package

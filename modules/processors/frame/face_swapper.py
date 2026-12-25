@@ -1,4 +1,4 @@
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Tuple, Union
 import cv2
 import insightface
 import logging
@@ -11,7 +11,7 @@ import modules.processors.frame.core
 from insightface.utils import face_align
 from modules import imread_unicode, imwrite_unicode
 from modules.core import update_status
-from modules.face_analyser import NO_FACE, get_one_face, get_many_faces, default_source_face
+from modules.face_analyser import NO_FACE, NoFace, get_one_face, get_many_faces, default_source_face
 from modules.typing import Face, Frame
 from modules.utilities import (
     is_image,
@@ -988,7 +988,8 @@ def apply_post_processing(current_frame: Frame, swapped_face_bboxes: List[np.nda
 # --- END: Helper function for interpolation and sharpening ---
 
 
-def process_frame(source_face: Face, temp_frame: Frame, target_face: Face = None) -> Frame:
+def process_frame(source_face: Face, temp_frame: Frame,
+                  target_face: Optional[Union[Face, NoFace]] = None) -> Frame:
     """Process a single frame, swapping source_face onto detected target(s).
 
     Args:
