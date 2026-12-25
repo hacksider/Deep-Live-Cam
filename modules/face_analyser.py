@@ -16,6 +16,24 @@ FACE_ANALYSER = None
 FACE_ANALYSER_LOCK = threading.Lock()
 
 
+class _NoFace:
+    """Result of a detection that ran and found no face.
+
+    Pass it as a pre-detected ``target_face`` to tell a frame processor that
+    detection already happened for this frame, so it must not run detection
+    again.  ``None`` keeps meaning "not detected yet".
+    """
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "NO_FACE"
+
+
+NO_FACE = _NoFace()
+
+
 def _current_det_size() -> tuple:
     s = int(getattr(modules.globals, 'det_size', modules.globals.DEFAULT_DET_SIZE))
     return (s, s)

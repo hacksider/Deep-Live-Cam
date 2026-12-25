@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import importlib
+import inspect
 from concurrent.futures import ThreadPoolExecutor
 from types import ModuleType
 from typing import Any, List, Callable
@@ -11,7 +12,7 @@ from tqdm import tqdm
 
 import modules
 import modules.globals
-from modules.face_analyser import get_one_face
+from modules.face_analyser import NO_FACE, get_one_face
 
 FRAME_PROCESSORS_MODULES: List[ModuleType] = []
 FRAME_PROCESSORS_INTERFACE = [
@@ -255,6 +256,15 @@ def process_video_in_memory(source_path: str, target_path: str, fps: float) -> b
     return False
 
 
+def _accepts_target_face(frame_processor: Any) -> bool:
+    """Whether the processor's process_frame takes a pre-detected target face."""
+    try:
+        parameters = inspect.signature(frame_processor.process_frame).parameters
+    except (TypeError, ValueError):
+        return False
+    return 'target_face' in parameters
+
+
 def _run_pipe_pipeline(
     target_path: str,
     temp_output_path: str,
@@ -323,6 +333,24 @@ def _run_pipe_pipeline(
     bar_fmt = ('{l_bar}{bar}| {n_fmt}/{total_fmt} '
                '[{elapsed}<{remaining}, {rate_fmt}{postfix}]')
 
+    # Pipelined detection: while frame N is being processed (swap on ANE),
+    # the face in frame N+1 is detected (detection on GPU).  They use
+    # different hardware units so the work overlaps.  The reader stays one
+    # frame ahead so that every frame is swapped with the face detected in
+    # that same frame.  In many-faces mode the processors detect faces
+    # themselves, so frames are read one at a time with nothing in flight.
+    use_pipeline = not modules.globals.many_faces
+    accepts_target_face = [_accepts_target_face(fp) for fp in frame_processors]
+    detect_executor = ThreadPoolExecutor(max_workers=1) if use_pipeline else None
+
+    def read_frame() -> Any:
+        raw = reader.stdout.read(frame_size)
+        if len(raw) != frame_size:
+            return None
+        return np.frombuffer(raw, dtype=np.uint8).reshape(
+            (height, width, 3)
+        ).copy()
+
     try:
         with tqdm(total=total_frames, desc='Processing', unit='frame',
                   dynamic_ncols=True, bar_format=bar_fmt) as progress:
@@ -332,52 +360,41 @@ def _run_pipe_pipeline(
                 'mode': 'in-memory',
             })
 
-            # Pipelined detection: while processing frame N (swap on
-            # ANE), start detecting the face in the next frame
-            # (detection on GPU).  They use different hardware units
-            # so the work overlaps.
-            detect_executor = ThreadPoolExecutor(max_workers=1)
+            frame = read_frame()
             pending_detect = None
-            use_pipeline = not modules.globals.many_faces
+            if use_pipeline and frame is not None:
+                pending_detect = detect_executor.submit(get_one_face, frame)
 
-            while True:
-                raw = reader.stdout.read(frame_size)
-                if len(raw) != frame_size:
-                    break
-
-                frame = np.frombuffer(raw, dtype=np.uint8).reshape(
-                    (height, width, 3)
-                ).copy()
-
-                # Get the detection result for THIS frame
+            while frame is not None:
                 if use_pipeline:
-                    if pending_detect is not None:
-                        target_face = pending_detect.result()
-                    else:
-                        target_face = get_one_face(frame)
-                    # Start detecting on THIS frame eagerly — the result
-                    # will be used for the next iteration.  At video
-                    # frame rates the face barely moves between frames.
-                    # Hand the detector its own copy: the frame processors
-                    # below mutate `frame` in place (paste-back), which
-                    # would otherwise race with detection.
-                    pending_detect = detect_executor.submit(
-                        get_one_face, frame.copy())
+                    # Detection result for THIS frame.  Waiting for it also
+                    # guarantees the detector is done reading `frame` before
+                    # the processors below modify it in place (paste-back).
+                    target_face = pending_detect.result()
+                    if target_face is None:
+                        # Detection ran and found nothing: tell the swapper
+                        # so it does not run detection on this frame again.
+                        target_face = NO_FACE
+                    next_frame = read_frame()
+                    if next_frame is not None:
+                        # `next_frame` is only modified on the next
+                        # iteration, after this detection has finished.
+                        pending_detect = detect_executor.submit(
+                            get_one_face, next_frame)
                 else:
                     target_face = None
 
                 # Run frame through every active processor
-                for fp in frame_processors:
-                    try:
+                for fp, takes_target_face in zip(frame_processors, accepts_target_face):
+                    if takes_target_face and target_face is not None:
                         frame = fp.process_frame(source_face, frame, target_face=target_face)
-                    except TypeError:
+                    else:
                         frame = fp.process_frame(source_face, frame)
 
                 writer.stdin.write(frame.tobytes())
                 processed_count += 1
                 progress.update(1)
-
-            detect_executor.shutdown(wait=True)
+                frame = next_frame if use_pipeline else read_frame()
 
         # Graceful shutdown
         writer.stdin.close()
@@ -399,6 +416,12 @@ def _run_pipe_pipeline(
         print(f"[DLC.CORE] In-memory processing error: {e}")
         return False
     finally:
+        # Never leave a detection running after a failure: the caller falls
+        # back to the disk-based pipeline, which uses the same face analyser.
+        # Queued work is cancelled and a detection already running is waited
+        # for before returning.
+        if detect_executor is not None:
+            detect_executor.shutdown(wait=True, cancel_futures=True)
         for proc in (reader, writer):
             if proc:
                 try:

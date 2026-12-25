@@ -11,7 +11,7 @@ import modules.processors.frame.core
 from insightface.utils import face_align
 from modules import imread_unicode, imwrite_unicode
 from modules.core import update_status
-from modules.face_analyser import get_one_face, get_many_faces, default_source_face
+from modules.face_analyser import NO_FACE, get_one_face, get_many_faces, default_source_face
 from modules.typing import Face, Frame
 from modules.utilities import (
     is_image,
@@ -994,6 +994,8 @@ def process_frame(source_face: Face, temp_frame: Frame, target_face: Face = None
     Args:
         target_face: Pre-detected target face. When provided, skips the
             internal face detection call (saves ~30-40ms per frame).
+            NO_FACE means detection already ran and found no face, so the
+            frame is not swapped and detection is not repeated.
             Ignored when many_faces mode is active.
     """
     if getattr(modules.globals, "opacity", 1.0) == 0:
@@ -1014,7 +1016,9 @@ def process_frame(source_face: Face, temp_frame: Frame, target_face: Face = None
                     swapped_face_bboxes.append(face.bbox.astype(int))
             processed_frame = current_swap_target
     else:
-        if target_face is None:
+        if target_face is NO_FACE:
+            target_face = None
+        elif target_face is None:
             target_face = get_one_face(processed_frame)
         if target_face:
             processed_frame = swap_face(source_face, target_face, processed_frame)

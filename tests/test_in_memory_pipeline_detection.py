@@ -1,0 +1,297 @@
+"""Tests for the face-detection pipelining in the in-memory video pipeline.
+
+_run_pipe_pipeline is driven with fake FFmpeg pipes, a stub detector and stub
+frame processors, so no model or ffmpeg binary is needed.
+"""
+
+import importlib
+import io
+import sys
+import threading
+import time
+import types
+import unittest
+from unittest import mock
+
+import numpy as np
+
+WIDTH, HEIGHT = 2, 2
+FRAME_SIZE = WIDTH * HEIGHT * 3
+CORE_NAME = "modules.processors.frame.core"
+
+
+class _NoFace:
+    def __bool__(self):
+        return False
+
+
+NO_FACE = _NoFace()
+
+
+class _Detector:
+    """Stub for get_one_face.
+
+    Each call returns a new opaque object that cannot be rebuilt from the
+    frame, so a processor can only hold it if the pipeline passed on exactly
+    what the detector returned.  Frames listed in ``no_face`` return None.
+    """
+
+    def __init__(self, no_face=(), delay=0.0):
+        self.no_face = set(no_face)
+        self.delay = delay
+        self.calls = []  # (frame value, detection) in call order
+        self.running = 0
+        self.lock = threading.Lock()
+
+    def __call__(self, frame):
+        with self.lock:
+            self.running += 1
+        try:
+            value = int(frame[0, 0, 0])
+            if self.delay:
+                time.sleep(self.delay)
+            detection = None if value in self.no_face else object()
+            self.calls.append((value, detection))
+            return detection
+        finally:
+            with self.lock:
+                self.running -= 1
+
+
+class _Swapper:
+    """Stub processor that accepts a pre-detected target face."""
+
+    def __init__(self, reader_position=None, fail_on=None):
+        self.calls = []  # (frame value, target_face, reader bytes consumed)
+        self.reader_position = reader_position
+        self.fail_on = fail_on
+
+    def process_frame(self, source_face, frame, target_face=None):
+        value = int(frame[0, 0, 0])
+        position = self.reader_position() if self.reader_position else None
+        self.calls.append((value, target_face, position))
+        if value == self.fail_on:
+            raise RuntimeError("processor failed")
+        frame[:] = value + 100  # paste-back modifies the frame in place
+        return frame
+
+
+class _Enhancer:
+    """Stub processor whose process_frame takes no target face."""
+
+    def __init__(self):
+        self.calls = []
+
+    def process_frame(self, source_face, frame):
+        self.calls.append(int(frame[0, 0, 0]))
+        return frame
+
+
+class _BrokenSwapper:
+    """Stub processor that takes a target face and has a TypeError bug."""
+
+    def __init__(self):
+        self.calls = []
+
+    def process_frame(self, source_face, frame, target_face=None):
+        self.calls.append((int(frame[0, 0, 0]), target_face))
+        raise TypeError("bug inside the processor")
+
+
+class _Popen:
+    instances = []
+
+    def __init__(self, cmd, stdin=None, stdout=None, stderr=None):
+        self.returncode = 0
+        self.stderr = io.BytesIO()
+        self.stdin = io.BytesIO()
+        self.stdin.close = lambda: None
+        self.stdout = io.BytesIO(
+            b"".join(bytes([value]) * FRAME_SIZE for value in (1, 2, 3, 4))
+        )
+        _Popen.instances.append(self)
+
+    def wait(self):
+        return 0
+
+    def kill(self):
+        pass
+
+
+class _Bar:
+    def __init__(self, *_args, **_kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def set_postfix(self, *_args, **_kwargs):
+        pass
+
+    def update(self, *_args, **_kwargs):
+        pass
+
+
+def _load_frame_core(detector):
+    """Import a private copy of the frame core against the stubs.
+
+    Neither sys.modules nor the parent package keeps the stubbed copy, so any
+    later import of the frame core in the same process gets the real module
+    and the real face detector.
+    """
+    import modules.processors.frame as frame_package
+
+    fake_tqdm = types.ModuleType("tqdm")
+    fake_tqdm.tqdm = _Bar
+    stubs = {
+        "numpy": np,
+        "tqdm": fake_tqdm,
+        "modules.face_analyser": types.SimpleNamespace(
+            get_one_face=detector, NO_FACE=NO_FACE
+        ),
+    }
+    missing = object()
+    previous_attr = getattr(frame_package, "core", missing)
+    with mock.patch.dict(sys.modules, stubs):
+        sys.modules.pop(CORE_NAME, None)
+        try:
+            module = importlib.import_module(CORE_NAME)
+        finally:
+            if previous_attr is missing:
+                if hasattr(frame_package, "core"):
+                    delattr(frame_package, "core")
+            else:
+                frame_package.core = previous_attr
+    # patch.dict has now put sys.modules back as it was, which drops the
+    # stubbed copy (or restores the real module if it was already loaded).
+    return module
+
+
+class InMemoryPipelineDetectionTests(unittest.TestCase):
+    def setUp(self):
+        _Popen.instances = []
+        self.core = None
+
+    def _run(self, processors, detector=None, many_faces=False):
+        detector = detector or _Detector()
+        self.core = _load_frame_core(detector)
+        with mock.patch.object(self.core.modules.globals, "many_faces", many_faces), \
+                mock.patch.object(self.core.subprocess, "Popen", _Popen), \
+                mock.patch.object(self.core.os.path, "isfile", return_value=True):
+            ok = self.core._run_pipe_pipeline(
+                "target.mp4", "out.mp4", 30.0, "source-face", processors,
+                WIDTH, HEIGHT, FRAME_SIZE, 4, "libx264", [],
+            )
+        return ok, detector
+
+    @staticmethod
+    def _reader_position():
+        return lambda: _Popen.instances[0].stdout.tell()
+
+    def test_each_frame_uses_its_own_detection(self):
+        swapper = _Swapper()
+        ok, detector = self._run([swapper])
+
+        self.assertTrue(ok)
+        # Each frame is detected exactly once, in order ...
+        self.assertEqual([value for value, _ in detector.calls], [1, 2, 3, 4])
+        # ... and swapped with the very object the detector returned for it.
+        self.assertEqual([call[0] for call in swapper.calls], [1, 2, 3, 4])
+        for (frame_value, target_face, _), (detected_value, detection) in zip(
+            swapper.calls, detector.calls
+        ):
+            self.assertEqual(frame_value, detected_value)
+            self.assertIs(target_face, detection)
+
+    def test_frame_without_face_gets_no_face_not_none(self):
+        swapper = _Swapper()
+        ok, detector = self._run([swapper], _Detector(no_face={2, 4}))
+
+        self.assertTrue(ok)
+        self.assertEqual([value for value, _ in detector.calls], [1, 2, 3, 4])
+        targets = {value: target for value, target, _ in swapper.calls}
+        # A completed detection that found nothing is passed as NO_FACE, so
+        # the swapper knows not to run detection on that frame again.
+        self.assertIs(targets[2], NO_FACE)
+        self.assertIs(targets[4], NO_FACE)
+        self.assertIs(targets[1], detector.calls[0][1])
+        self.assertIs(targets[3], detector.calls[2][1])
+
+    def test_every_frame_is_written_in_order(self):
+        self._run([_Swapper()])
+
+        writer = _Popen.instances[1]
+        expected = b"".join(
+            bytes([value + 100]) * FRAME_SIZE for value in (1, 2, 3, 4)
+        )
+        self.assertEqual(writer.stdin.getvalue(), expected)
+
+    def test_reads_one_frame_ahead_when_detection_is_pipelined(self):
+        swapper = _Swapper(reader_position=self._reader_position())
+        self._run([swapper])
+
+        positions = [position for _, _, position in swapper.calls]
+        # Frame N+1 is already read (and being detected) while frame N is
+        # processed; the last frame has nothing after it.
+        self.assertEqual(positions, [2 * FRAME_SIZE, 3 * FRAME_SIZE,
+                                     4 * FRAME_SIZE, 4 * FRAME_SIZE])
+
+    def test_many_faces_reads_one_frame_at_a_time(self):
+        swapper = _Swapper(reader_position=self._reader_position())
+        ok, detector = self._run([swapper], many_faces=True)
+
+        self.assertTrue(ok)
+        # No read-ahead: only the frame being processed is held in memory.
+        self.assertEqual([position for _, _, position in swapper.calls],
+                         [1 * FRAME_SIZE, 2 * FRAME_SIZE,
+                          3 * FRAME_SIZE, 4 * FRAME_SIZE])
+        # The processors detect faces themselves in many-faces mode.
+        self.assertEqual([target for _, target, _ in swapper.calls],
+                         [None, None, None, None])
+        self.assertEqual(detector.calls, [])
+
+    def test_processor_without_target_face_is_called_without_it(self):
+        enhancer = _Enhancer()
+        ok, _ = self._run([_Swapper(), enhancer])
+
+        self.assertTrue(ok)
+        # Called once per frame, after the swapper changed the frame.
+        self.assertEqual(enhancer.calls, [101, 102, 103, 104])
+
+    def test_type_error_inside_processor_is_not_retried(self):
+        swapper = _BrokenSwapper()
+        ok, detector = self._run([swapper])
+
+        self.assertFalse(ok)
+        # The bug surfaces as a failed run.  The frame is not processed a
+        # second time without its detected face.
+        self.assertEqual(swapper.calls, [(1, detector.calls[0][1])])
+
+    def test_failure_leaves_no_detection_running(self):
+        detector = _Detector(delay=0.05)
+        ok, _ = self._run([_Swapper(fail_on=1)], detector)
+
+        self.assertFalse(ok)
+        # Detection of frame 2 was submitted before frame 1 failed.  It must
+        # be finished or cancelled by the time the pipeline returns, because
+        # the caller then falls back to the disk pipeline on the same face
+        # analyser.
+        self.assertEqual(detector.running, 0)
+        calls_at_return = list(detector.calls)
+        time.sleep(0.1)
+        self.assertEqual(detector.calls, calls_at_return)
+
+    def test_stubbed_core_is_not_left_behind(self):
+        import modules.processors.frame as frame_package
+
+        self._run([_Swapper()])
+
+        self.assertIsNot(sys.modules.get(CORE_NAME), self.core)
+        self.assertIsNot(getattr(frame_package, "core", None), self.core)
+
+
+if __name__ == "__main__":
+    unittest.main()
