@@ -29,6 +29,9 @@ class PreDetectedFaceTests(unittest.TestCase):
         self.enterContext(patch.object(face_swapper, "apply_post_processing",
                                        lambda frame, _bboxes: frame))
         self.frame = np.zeros((8, 8, 3), np.uint8)
+        # What the stub swap returns, so a test can tell the swapped frame
+        # from the input frame in process_frame's return value.
+        self.swapped = np.full((8, 8, 3), 7, np.uint8)
 
     def _detect(self, frame):
         self.detect_calls.append(frame)
@@ -36,26 +39,30 @@ class PreDetectedFaceTests(unittest.TestCase):
 
     def _swap(self, source_face, target_face, frame):
         self.swap_calls.append(target_face)
-        return frame
+        return self.swapped
 
     def test_no_face_skips_detection_and_swap(self):
-        face_swapper.process_frame("source", self.frame, target_face=NO_FACE)
+        result = face_swapper.process_frame("source", self.frame, target_face=NO_FACE)
 
         self.assertEqual(self.detect_calls, [])
         self.assertEqual(self.swap_calls, [])
+        # The unswapped frame comes back, ready to be encoded.
+        self.assertIs(result, self.frame)
 
     def test_none_still_detects(self):
-        face_swapper.process_frame("source", self.frame, target_face=None)
+        result = face_swapper.process_frame("source", self.frame, target_face=None)
 
         self.assertEqual(len(self.detect_calls), 1)
         self.assertEqual(self.swap_calls, [self.detected])
+        self.assertIs(result, self.swapped)
 
     def test_pre_detected_face_is_used_without_detection(self):
         face = SimpleNamespace(bbox=np.array([5.0, 6.0, 7.0, 8.0]))
-        face_swapper.process_frame("source", self.frame, target_face=face)
+        result = face_swapper.process_frame("source", self.frame, target_face=face)
 
         self.assertEqual(self.detect_calls, [])
         self.assertEqual(self.swap_calls, [face])
+        self.assertIs(result, self.swapped)
 
 
 class NoFaceTests(unittest.TestCase):
