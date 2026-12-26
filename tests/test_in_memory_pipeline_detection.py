@@ -11,6 +11,7 @@ import threading
 import time
 import types
 import unittest
+from concurrent.futures import Future
 from unittest import mock
 
 import numpy as np
@@ -139,17 +140,61 @@ class _OverlapSwapper(_Swapper):
         return super().process_frame(source_face, frame, target_face)
 
 
-class _HangingDetector(_Detector):
-    """Detector that never finishes for frame 2 until released."""
+class _SlowSecondFrameDetector(_Detector):
+    """Detector that signals when it starts on frame 2, then takes a while."""
 
     def __init__(self):
         super().__init__()
-        self.release = threading.Event()
+        self.started_frame_2 = threading.Event()
 
     def __call__(self, frame):
         if int(frame[0, 0, 0]) == 2:
-            self.release.wait(TIMEOUT_S)
+            self.started_frame_2.set()
+            time.sleep(0.1)
         return super().__call__(frame)
+
+
+class _FailAfterDetectionStarts(_Swapper):
+    """Fails on frame 1, but only once detection of frame 2 is running."""
+
+    def __init__(self, detector):
+        super().__init__(fail_on=1)
+        self.detector = detector
+        self.detection_was_running = None
+
+    def process_frame(self, source_face, frame, target_face=None):
+        if int(frame[0, 0, 0]) == 1:
+            self.detection_was_running = self.detector.started_frame_2.wait(TIMEOUT_S)
+        return super().process_frame(source_face, frame, target_face)
+
+
+class _ControlledExecutor:
+    """Stand-in for ThreadPoolExecutor that runs the first submission at once
+    and keeps every later one queued, so a test controls exactly which
+    detection is still pending when the pipeline fails."""
+
+    instances = []
+
+    def __init__(self, max_workers=None):
+        self.queued = []
+        self.shutdown_calls = []
+        self.submitted = 0
+        _ControlledExecutor.instances.append(self)
+
+    def submit(self, fn, *args):
+        future = Future()
+        self.submitted += 1
+        if self.submitted == 1:
+            future.set_result(fn(*args))
+        else:
+            self.queued.append(future)
+        return future
+
+    def shutdown(self, wait=True, cancel_futures=False):
+        self.shutdown_calls.append({"wait": wait, "cancel_futures": cancel_futures})
+        if cancel_futures:
+            for future in self.queued:
+                future.cancel()
 
 
 class _Popen:
@@ -229,12 +274,9 @@ class InMemoryPipelineDetectionTests(unittest.TestCase):
         _Popen.instances = []
         self.core = None
 
-    def _run(self, processors, detector=None, many_faces=False,
-             shutdown_timeout=None):
+    def _run(self, processors, detector=None, many_faces=False):
         detector = detector or _Detector()
         self.core = _load_frame_core(detector)
-        if shutdown_timeout is not None:
-            self.core.DETECTION_SHUTDOWN_TIMEOUT_S = shutdown_timeout
         with mock.patch.object(self.core.modules.globals, "many_faces", many_faces), \
                 mock.patch.object(self.core.subprocess, "Popen", _Popen), \
                 mock.patch.object(self.core.os.path, "isfile", return_value=True):
@@ -340,34 +382,45 @@ class InMemoryPipelineDetectionTests(unittest.TestCase):
         # second time without its detected face.
         self.assertEqual(swapper.calls, [(1, detector.calls[0][1])])
 
-    def test_failure_leaves_no_detection_running(self):
-        detector = _Detector(delay=0.05)
-        ok, _ = self._run([_Swapper(fail_on=1)], detector)
+    def test_failure_waits_for_the_running_detection(self):
+        detector = _SlowSecondFrameDetector()
+        swapper = _FailAfterDetectionStarts(detector)
+        ok, _ = self._run([swapper], detector)
 
         self.assertFalse(ok)
-        # Detection of frame 2 was submitted before frame 1 failed.  It must
-        # be finished or cancelled by the time the pipeline returns, because
-        # the caller then falls back to the disk pipeline on the same face
-        # analyser.
+        # Frame 1 failed only after detection of frame 2 had started, so a
+        # detection really was in flight at the failure ...
+        self.assertTrue(swapper.detection_was_running)
+        # ... and it has completed by the time the pipeline returns, so the
+        # caller's disk fallback never shares the face analyser with it.
         self.assertEqual(detector.running, 0)
-        calls_at_return = list(detector.calls)
-        time.sleep(0.1)
-        self.assertEqual(detector.calls, calls_at_return)
+        self.assertEqual([value for value, _ in detector.calls], [1, 2])
 
-    def test_stalled_detection_does_not_block_the_fallback(self):
-        detector = _HangingDetector()
-        try:
-            started = time.monotonic()
-            ok, _ = self._run([_Swapper(fail_on=1)], detector,
-                              shutdown_timeout=0.1)
-            elapsed = time.monotonic() - started
-        finally:
-            detector.release.set()
+    def test_failure_cancels_the_queued_detection(self):
+        detector = _Detector()
+        _ControlledExecutor.instances = []
+        self.core = None
+        with mock.patch("concurrent.futures.ThreadPoolExecutor", _ControlledExecutor):
+            core = _load_frame_core(detector)
+        self.assertIs(core.ThreadPoolExecutor, _ControlledExecutor)
+        self.core = core
+        with mock.patch.object(core.modules.globals, "many_faces", False), \
+                mock.patch.object(core.subprocess, "Popen", _Popen), \
+                mock.patch.object(core.os.path, "isfile", return_value=True):
+            ok = core._run_pipe_pipeline(
+                "target.mp4", "out.mp4", 30.0, "source-face",
+                [_Swapper(fail_on=1)], WIDTH, HEIGHT, FRAME_SIZE, 4,
+                "libx264", [],
+            )
 
         self.assertFalse(ok)
-        # Detection of frame 2 is stuck, but the failed run returns after the
-        # bounded wait instead of waiting for it indefinitely.
-        self.assertLess(elapsed, TIMEOUT_S / 2)
+        executor = _ControlledExecutor.instances[-1]
+        # Detection of frame 2 was still queued when frame 1 failed: it is
+        # cancelled, never run, and shutdown waits for anything running.
+        self.assertEqual(len(executor.queued), 1)
+        self.assertTrue(executor.queued[0].cancelled())
+        self.assertEqual(executor.shutdown_calls, [{"wait": True, "cancel_futures": True}])
+        self.assertEqual([value for value, _ in detector.calls], [1])
 
     def test_stubbed_core_is_not_left_behind(self):
         import modules.processors.frame as frame_package
