@@ -324,17 +324,40 @@ class ExtractFramesTests(unittest.TestCase):
 
     def test_only_the_generated_sequence_is_cleaned_up(self) -> None:
         utilities = _load_utilities_module()
-        present = ["tmp/0001.png", "tmp/notes.png", "tmp/123.png", "tmp/0002.PNG", "tmp/12345.png"]
+        present = ["tmp/0001.png", "tmp/0010.png", "tmp/notes.png", "tmp/0000.png",
+                   "tmp/00001.png", "tmp/123.png", "tmp/10000.png"]
 
         with mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
-                mock.patch.object(utilities, "get_temp_frame_paths", return_value=present), \
+                mock.patch.object(utilities.glob, "glob", return_value=present), \
                 mock.patch.object(utilities.os, "remove") as remove, \
                 mock.patch.object(utilities, "run_ffmpeg"):
             utilities.extract_frames("demo.mp4", "25/1")
 
         self.assertEqual([c.args[0] for c in remove.call_args_list],
-                         ["tmp/0001.png", "tmp/0002.PNG", "tmp/12345.png"])
+                         ["tmp/0001.png", "tmp/0010.png", "tmp/10000.png"])
 
+
+class FramePathTests(unittest.TestCase):
+    def test_generated_names(self) -> None:
+        utilities = _load_utilities_module()
+        # 0002.PNG: on Windows this is the same file FFmpeg writes frame 2 into.
+        for name in ("0001.png", "0010.png", "9999.png", "10000.png", "123456.png", "0002.PNG"):
+            self.assertTrue(utilities.is_generated_frame(f"tmp/{name}"), name)
+
+    def test_names_the_exporter_never_writes(self) -> None:
+        utilities = _load_utilities_module()
+        for name in ("notes.png", "0000.png", "00001.png", "123.png",
+                     "0001.jpg", "0001_copy.png", "010000.png"):
+            self.assertFalse(utilities.is_generated_frame(f"tmp/{name}"), name)
+
+    def test_frame_paths_skip_other_pngs(self) -> None:
+        utilities = _load_utilities_module()
+        present = ["tmp/0001.png", "tmp/notes.png", "tmp/0002.png", "tmp/00001.png"]
+
+        with mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
+                mock.patch.object(utilities.glob, "glob", return_value=present):
+            self.assertEqual(utilities.get_temp_frame_paths("demo.mp4"),
+                             ["tmp/0001.png", "tmp/0002.png"])
 
 if __name__ == "__main__":
     unittest.main()

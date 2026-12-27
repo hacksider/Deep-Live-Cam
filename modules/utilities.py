@@ -179,11 +179,10 @@ def extract_frames(target_path: str, fps_str: str = None) -> None:
     target_fps = fps_str if fps_str else get_processing_fps_ratio(target_path)
     # A previous run (e.g. with keep_frames on) can leave more numbered PNGs
     # than this extraction writes; they would be picked up and encoded too.
-    # Only the generated "%04d.png" sequence is removed, never other files.
+    # get_temp_frame_paths only returns the generated sequence, so other
+    # files in the folder are never removed.
     for stale_frame in get_temp_frame_paths(target_path):
-        stem, ext = os.path.splitext(os.path.basename(stale_frame))
-        if ext.lower() == ".png" and stem.isdigit() and len(stem) >= 4:
-            os.remove(stale_frame)
+        os.remove(stale_frame)
     run_ffmpeg(
         [
             "-i", target_path,
@@ -406,9 +405,27 @@ def finalize_output(target_path: str, output_path: str) -> bool:
     return False
 
 
+def is_generated_frame(path: str) -> bool:
+    """True for names the "%04d.png" frame sequence produces: 0001.png, 0002.png, ...
+
+    FFmpeg numbers frames from 1 and pads to four digits, growing past 9999
+    without extra padding (10000.png). Other PNGs that happen to sit in the
+    temp folder, e.g. notes.png, 0000.png or 00001.png, are not frames. The
+    extension is matched case-insensitively: on Windows a pre-existing
+    0002.PNG is the same file FFmpeg writes frame 2 into.
+    """
+    stem, ext = os.path.splitext(os.path.basename(path))
+    if ext.lower() != ".png" or not stem.isdigit():
+        return False
+    number = int(stem)
+    return number >= 1 and stem == f"{number:04d}"
+
+
 def get_temp_frame_paths(target_path: str) -> List[str]:
+    """Paths of the extracted frames, i.e. the generated "%04d.png" sequence only."""
     temp_directory_path = get_temp_directory_path(target_path)
-    return glob.glob((os.path.join(glob.escape(temp_directory_path), "*.png")))
+    paths = glob.glob(os.path.join(glob.escape(temp_directory_path), "*.png"))
+    return [path for path in paths if is_generated_frame(path)]
 
 
 def get_temp_directory_path(target_path: str) -> str:
