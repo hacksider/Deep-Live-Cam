@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import cv2
+from PySide6.QtWidgets import QApplication
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from modules import ui  # noqa: E402
@@ -26,6 +27,21 @@ class MacCameraTest(unittest.TestCase):
             ([0, 1, 2], ["MacBook Pro Camera", "Camera 1", "OBS Virtual Camera"]),
         )
         self.enumerate.assert_called_once_with(cv2.CAP_AVFOUNDATION)
+
+    def test_refresh_keeps_the_selected_camera_when_names_match(self):
+        app = QApplication.instance() or QApplication([])
+        self.enumerate.return_value = [
+            SimpleNamespace(index=i, name="USB Camera") for i in range(3)
+        ]
+        with patch.object(ui, "load_switch_states"):
+            window = ui.MainWindow(lambda: None, lambda: None)
+        self.addCleanup(app.processEvents)
+        self.addCleanup(window.deleteLater)
+        labels = [window.cb_camera.itemText(i) for i in range(window.cb_camera.count())]
+        self.assertEqual(labels, ["USB Camera", "USB Camera (2)", "USB Camera (3)"])
+        window.cb_camera.setCurrentIndex(1)
+        window._refresh_cameras()
+        self.assertEqual(window.cb_camera.currentIndex(), 1)
 
     def test_falls_back_to_generic_entries(self):
         for result in ([], OSError("AVFoundation unavailable")):
