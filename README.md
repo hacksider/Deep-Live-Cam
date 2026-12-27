@@ -1,4 +1,4 @@
-<h1 align="center">Deep-Live-Cam 2.1.6</h1>
+<h1 align="center">Deep-Live-Cam 2.2</h1>
 
 <p align="center">
   Real-time face swap and video deepfake with a single click and only a single image.
@@ -30,7 +30,7 @@ By using this software, you agree to these terms and commit to using it in a man
 
 Users are expected to use this software responsibly and legally. If using a real person's face, obtain their consent and clearly label any output as a deepfake when sharing online. We are not responsible for end-user actions.
 
-## Pre-built Deep-Live-Cam 2.8 Ultimate!
+## Pre-built Deep-Live-Cam 2.9 Ultimate!
 
 <p align="center">
   <a href="https://deeplivecam.net/index.php/quickstart">
@@ -77,6 +77,10 @@ Perfect if you want the fastest setup with **zero manual installation**, pre-con
 3. Press live!
 
 ## Features & Uses - Everything is in real-time
+
+### Forehead adjustment
+
+In the compact Simple view, open **Preview** or **Live** and move **Face Masking → Forehead** to the right to keep more of the target's hairline and forehead. At 0% the swap is unchanged. At 100% it fades in at the eyebrows. The setting is saved and also applies to image and video exports.
 
 ### Mouth Mask
 
@@ -224,19 +228,24 @@ pip install git+https://github.com/TencentARC/GFPGAN.git@master
 
 **CUDA Execution Provider (Nvidia)**
 
-1. Install [CUDA Toolkit 12.8.0](https://developer.nvidia.com/cuda-12-8-0-download-archive)
-2. Install [cuDNN v8.9.7 for CUDA 12.x](https://developer.nvidia.com/rdp/cudnn-archive) (required for onnxruntime-gpu):
-   - Download cuDNN v8.9.7 for CUDA 12.x
-   - Make sure the cuDNN bin directory is in your system PATH
-3. Install dependencies:
+For NVIDIA Ampere and newer GPUs (including GeForce RTX 30, 40 and 50 series), install the CUDA 13.2 Python packages in the same virtual environment after the base requirements. Use an NVIDIA driver that supports CUDA 13.2.
 
 ```bash
-pip install -U torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
-pip uninstall onnxruntime onnxruntime-gpu
-pip install onnxruntime-gpu==1.26.0
+python -m pip install -r requirements-cuda.txt
+python -m pip check
+python -c "import torch, onnxruntime as ort; print(torch.version.cuda, torch.cuda.get_device_name(0), ort.get_available_providers())"
 ```
 
-3. Usage:
+The check should show `13.2`, your GPU name and `CUDAExecutionProvider`. This pairs PyTorch `2.13.0+cu132` and torchvision `0.28.0+cu132` with ONNX Runtime GPU `1.30.0`. On Windows, the PyTorch wheel supplies the CUDA and cuDNN libraries. If Toolkit 13.2 is installed, the launcher uses `CUDA_PATH_V13_2` for this process only.
+
+For older Turing GPUs, start with the base requirements in a fresh virtual environment and use the CUDA 12.8 packages.
+
+```bash
+python -m pip install onnxruntime-gpu==1.26.0
+python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+```
+
+Launch with `run-cuda.bat` on Windows or run the following command.
 
 ```bash
 python run.py --execution-provider cuda
