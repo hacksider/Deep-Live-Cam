@@ -19,6 +19,7 @@ class PercentInVideoPathTests(unittest.TestCase):
         for name in names:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder, patch.multiple(
                 modules.globals,
+                keep_fps=True,
                 video_encoder="mpeg4",
                 execution_providers=["CPUExecutionProvider"],
             ):
