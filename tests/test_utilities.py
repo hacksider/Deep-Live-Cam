@@ -347,7 +347,7 @@ class FramePathTests(unittest.TestCase):
     def test_names_the_exporter_never_writes(self) -> None:
         utilities = _load_utilities_module()
         for name in ("notes.png", "0000.png", "00001.png", "123.png",
-                     "0001.jpg", "0001_copy.png", "010000.png"):
+                     "0001.jpg", "0001_copy.png", "010000.png", "\u00b2.png", "000\u00b2.png"):
             self.assertFalse(utilities.is_generated_frame(f"tmp/{name}"), name)
 
     def test_frame_paths_skip_other_pngs(self) -> None:
@@ -358,6 +358,51 @@ class FramePathTests(unittest.TestCase):
                 mock.patch.object(utilities.glob, "glob", return_value=present):
             self.assertEqual(utilities.get_temp_frame_paths("demo.mp4"),
                              ["tmp/0001.png", "tmp/0002.png"])
+
+    def test_uppercase_extension_counts_only_when_it_is_the_frame_file(self) -> None:
+        utilities = _load_utilities_module()
+        present = ["tmp/0001.png", "tmp/0002.PNG", "tmp/notes.txt"]
+
+        for same_file, expected in ((True, ["tmp/0001.png", "tmp/0002.PNG"]),  # Windows/macOS
+                                    (False, ["tmp/0001.png"])):                 # Linux
+            with mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
+                    mock.patch.object(utilities.glob, "glob", return_value=present) as listing, \
+                    mock.patch.object(utilities.os.path, "samefile", return_value=same_file):
+                self.assertEqual(utilities.get_temp_frame_paths("demo.mp4"), expected)
+            self.assertTrue(listing.call_args[0][0].endswith("*"))
+
+    def test_unreadable_uppercase_twin_is_not_a_frame(self) -> None:
+        utilities = _load_utilities_module()
+
+        with mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
+                mock.patch.object(utilities.glob, "glob", return_value=["tmp/0002.PNG"]), \
+                mock.patch.object(utilities.os.path, "samefile", side_effect=OSError):
+            self.assertEqual(utilities.get_temp_frame_paths("demo.mp4"), [])
+
+
+class CreateVideoTests(unittest.TestCase):
+    def test_frame_sequence_is_read_from_frame_1(self) -> None:
+        utilities = _load_utilities_module()
+        calls = []
+
+        def fake_run(args):
+            calls.append(args)
+            return False  # fail the hardware encode so the fallback is built too
+
+        fake_modules = types.SimpleNamespace(globals=types.SimpleNamespace(
+            execution_providers=["CUDAExecutionProvider"], video_encoder="libx264", video_quality=18))
+        with mock.patch.object(utilities, "modules", fake_modules), \
+                mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
+                mock.patch.object(utilities, "get_temp_output_path", return_value="tmp/temp.mp4"), \
+                mock.patch.object(utilities, "run_ffmpeg", side_effect=fake_run):
+            utilities.create_video("demo.mp4", 25.0, "25/1")
+
+        self.assertEqual(len(calls), 2)
+        for args in calls:
+            pattern = args.index("-i") + 1
+            self.assertTrue(args[pattern].endswith("%04d.png"))
+            self.assertEqual(args[args.index("-start_number") + 1], "1")
+            self.assertLess(args.index("-start_number"), args.index("-i"))
 
 if __name__ == "__main__":
     unittest.main()

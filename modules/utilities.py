@@ -269,8 +269,11 @@ def create_video(target_path: str, fps: float = 30.0, fps_str: str = None) -> bo
     r_value = fps_str if fps_str else str(fps)
 
     # Build ffmpeg command
+    # start_number 1: without it the image2 reader starts at any 0000.png
+    # left in the folder and adds it as an extra first frame.
     ffmpeg_args = [
         "-r", r_value,
+        "-start_number", "1",
         "-i", os.path.join(temp_directory_path, "%04d.png"),
         "-c:v", encoder,
     ]
@@ -296,6 +299,7 @@ def create_video(target_path: str, fps: float = 30.0, fps_str: str = None) -> bo
         fallback_encoder = 'libx264' if 'h264' in encoder else 'libx265'
         ffmpeg_args_fallback = [
             "-r", r_value,
+            "-start_number", "1",
             "-i", os.path.join(temp_directory_path, "%04d.png"),
             "-c:v", fallback_encoder,
             "-preset", "medium",
@@ -410,22 +414,43 @@ def is_generated_frame(path: str) -> bool:
 
     FFmpeg numbers frames from 1 and pads to four digits, growing past 9999
     without extra padding (10000.png). Other PNGs that happen to sit in the
-    temp folder, e.g. notes.png, 0000.png or 00001.png, are not frames. The
-    extension is matched case-insensitively: on Windows a pre-existing
-    0002.PNG is the same file FFmpeg writes frame 2 into.
+    temp folder, e.g. notes.png, 0000.png or 00001.png, are not frames. Only
+    ASCII digits count (str.isdigit also accepts e.g. "²", which int()
+    rejects). The extension may be in any case; get_temp_frame_paths decides
+    whether an uppercase one really is a frame.
     """
     stem, ext = os.path.splitext(os.path.basename(path))
-    if ext.lower() != ".png" or not stem.isdigit():
+    if ext.lower() != ".png" or not (stem.isascii() and stem.isdigit()):
         return False
     number = int(stem)
     return number >= 1 and stem == f"{number:04d}"
 
 
 def get_temp_frame_paths(target_path: str) -> List[str]:
-    """Paths of the extracted frames, i.e. the generated "%04d.png" sequence only."""
+    """Paths of the extracted frames, i.e. the generated "%04d.png" sequence only.
+
+    Lists every entry rather than globbing "*.png", whose case sensitivity
+    depends on the platform (on macOS it would miss "0002.PNG"). A name with
+    an uppercase extension counts only when it is the same file as the
+    lowercase frame name, i.e. on a case-insensitive file system where
+    FFmpeg wrote the frame into that existing file; on a case-sensitive one
+    it is a separate file and not a frame.
+    """
     temp_directory_path = get_temp_directory_path(target_path)
-    paths = glob.glob(os.path.join(glob.escape(temp_directory_path), "*.png"))
-    return [path for path in paths if is_generated_frame(path)]
+    frames = []
+    for path in glob.glob(os.path.join(glob.escape(temp_directory_path), "*")):
+        if not is_generated_frame(path):
+            continue
+        stem, ext = os.path.splitext(path)
+        if ext != ".png":
+            lowercase = stem + ".png"
+            try:
+                if not os.path.samefile(path, lowercase):
+                    continue
+            except OSError:
+                continue
+        frames.append(path)
+    return frames
 
 
 def get_temp_directory_path(target_path: str) -> str:
