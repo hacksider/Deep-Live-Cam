@@ -69,6 +69,7 @@ from modules.face_analyser import (
 )
 from modules.gettext import LanguageManager
 from modules.gpu_processing import gpu_cvt_color, gpu_flip, gpu_resize
+from modules.live_face_tracker import LiveFaceTracker
 from modules.processors.frame.core import get_frame_processors_modules
 from modules.utilities import (
     has_image_extension,
@@ -1253,6 +1254,8 @@ class _ProcessingWorker(QThread):
         cached_target_face = None
         cached_many_faces = None
         det_interval = max(1, round(self._fps * 0.08))
+        tracker = LiveFaceTracker()
+        mirrored = modules.globals.live_mirror
 
         while not self._stop.is_set():
             try:
@@ -1261,7 +1264,13 @@ class _ProcessingWorker(QThread):
                 continue
 
             temp_frame = frame
-            if modules.globals.live_mirror:
+            if mirrored != modules.globals.live_mirror:
+                mirrored = modules.globals.live_mirror
+                tracker.reset()
+                cached_many_faces = None
+                if async_swapper is not None:
+                    async_swapper.clear()
+            if mirrored:
                 temp_frame = gpu_flip(temp_frame, 1)
 
             if not modules.globals.map_faces:
@@ -1298,13 +1307,15 @@ class _ProcessingWorker(QThread):
                         source_image = get_one_face(source_frame)
 
                 det_count += 1
-                if det_count % det_interval == 0:
-                    if modules.globals.many_faces:
-                        cached_target_face = None
+                refresh = det_count % det_interval == 0
+                if modules.globals.many_faces:
+                    tracker.reset()
+                    cached_target_face = None
+                    if refresh:
                         cached_many_faces = detect_many_faces_fast(temp_frame)
-                    else:
-                        cached_target_face = detect_one_face_fast(temp_frame)
-                        cached_many_faces = None
+                else:
+                    cached_many_faces = None
+                    cached_target_face = tracker.update(temp_frame, detect_one_face_fast, refresh)
 
                 cached_faces = None
                 if cached_many_faces:
@@ -1380,6 +1391,7 @@ class _ProcessingWorker(QThread):
                 modules.globals.target_path = None
                 # Single-face state goes stale while map-faces runs: resume
                 # from a fresh detection and a fresh async result.
+                tracker.reset()
                 cached_target_face = None
                 cached_many_faces = None
                 if async_swapper is not None:
