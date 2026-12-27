@@ -13,7 +13,9 @@ import modules.processors.frame.core
 from modules import imread_unicode, imwrite_unicode
 from modules.core import update_status
 from modules.face_analyser import get_many_faces
-from modules.typing import Frame, Face
+from modules.processors.frame._face_blend import paste_face
+from modules.processors.frame._onnx_enhancer import _get_face_affine
+from modules.typing import Face, Frame
 from modules.utilities import (
     is_image,
     is_video,
@@ -30,18 +32,14 @@ models_dir = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(abs_dir))), "models"
 )
 
-# Standard FFHQ 5-point face template for 512x512 resolution
-# Points: left_eye, right_eye, nose, left_mouth, right_mouth
-FFHQ_TEMPLATE_512 = np.array(
-    [
-        [192.98138, 239.94708],
-        [318.90277, 240.19366],
-        [256.63416, 314.01935],
-        [201.26117, 371.41043],
-        [313.08905, 371.15118],
-    ],
-    dtype=np.float32,
-)
+# GFPGAN uses the original FFHQ alignment, independently of GPEN.
+FFHQ_TEMPLATE = np.float32([
+    [192.98138, 239.94708],
+    [318.90277, 240.19366],
+    [256.63416, 314.01935],
+    [201.26117, 371.41043],
+    [313.08905, 371.15118],
+]) / 512
 
 
 def pre_check() -> bool:
@@ -124,133 +122,6 @@ def get_face_enhancer() -> onnxruntime.InferenceSession:
     return FACE_ENHANCER
 
 
-def _align_face(
-    frame: Frame, landmarks_5: np.ndarray, output_size: int
-) -> tuple:
-    """
-    Align and crop a face from the frame using 5-point landmarks and the
-    standard FFHQ template.
-
-    Returns:
-        (aligned_face, affine_matrix) or (None, None) on failure.
-    """
-    # Scale the 512-base template to the desired output size
-    scale = output_size / 512.0
-    template = FFHQ_TEMPLATE_512 * scale
-
-    # Estimate a similarity transform (4 DOF: rotation, scale, tx, ty)
-    affine_matrix, _ = cv2.estimateAffinePartial2D(
-        landmarks_5, template, method=cv2.LMEDS
-    )
-    if affine_matrix is None:
-        return None, None
-
-    # Warp the face to the aligned position
-    aligned_face = cv2.warpAffine(
-        frame,
-        affine_matrix,
-        (output_size, output_size),
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=(135, 133, 132),
-    )
-
-    return aligned_face, affine_matrix
-
-
-_HAS_TORCH_CUDA = False
-try:
-    import torch
-    if torch.cuda.is_available():
-        _HAS_TORCH_CUDA = True
-except ImportError:
-    pass
-
-# Cache the feathered mask — it's the same for every call at a given size
-_enhancer_cache: dict = {'mask': None, 'mask_size': 0}
-
-
-def _paste_back(
-    frame: Frame,
-    enhanced_face: np.ndarray,
-    affine_matrix: np.ndarray,
-    output_size: int,
-) -> Frame:
-    """
-    Paste an enhanced (aligned) face back onto the original frame using the
-    inverse affine transform with feathered-edge blending.
-
-    Optimized: operates on a tight crop around the face bbox instead of the
-    full frame, and uses GPU for blending when available.
-    """
-    h, w = frame.shape[:2]
-    inv_matrix = cv2.invertAffineTransform(affine_matrix)
-
-    # Build or reuse cached feathered mask (uint8 — blended via cv2 SIMD ops)
-    if _enhancer_cache['mask_size'] != output_size:
-        face_mask_f = np.ones((output_size, output_size), dtype=np.float32)
-        border = max(1, int(output_size * 0.05))
-        ramp_up = np.linspace(0.0, 1.0, border, dtype=np.float32)
-        ramp_down = np.linspace(1.0, 0.0, border, dtype=np.float32)
-        face_mask_f[:border, :] *= ramp_up[:, None]
-        face_mask_f[-border:, :] *= ramp_down[:, None]
-        face_mask_f[:, :border] *= ramp_up[None, :]
-        face_mask_f[:, -border:] *= ramp_down[None, :]
-        _enhancer_cache['mask'] = (face_mask_f * 255.0).astype(np.uint8)
-        _enhancer_cache['mask_size'] = output_size
-
-    # Compute tight bbox from affine corners (avoids full-frame warpAffine scan)
-    corners = np.array([[0, 0], [output_size, 0],
-                        [output_size, output_size], [0, output_size]],
-                       dtype=np.float32)
-    transformed = (inv_matrix[:, :2] @ corners.T).T + inv_matrix[:, 2]
-    x1 = max(0, int(np.floor(transformed[:, 0].min())))
-    x2 = min(w, int(np.ceil(transformed[:, 0].max())))
-    y1 = max(0, int(np.floor(transformed[:, 1].min())))
-    y2 = min(h, int(np.ceil(transformed[:, 1].max())))
-    if x1 >= x2 or y1 >= y2:
-        return frame
-
-    # Pad a few pixels for feathering
-    pad = max(1, int(output_size * 0.05)) + 2
-    y1p, y2p = max(0, y1 - pad), min(h, y2 + pad)
-    x1p, x2p = max(0, x1 - pad), min(w, x2 + pad)
-    crop_w, crop_h = x2p - x1p, y2p - y1p
-
-    # Warp enhanced face and mask into crop space only
-    inv_crop = inv_matrix.copy()
-    inv_crop[0, 2] -= x1p
-    inv_crop[1, 2] -= y1p
-
-    inv_restored_crop = cv2.warpAffine(
-        enhanced_face, inv_crop, (crop_w, crop_h),
-        borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0),
-    )
-    inv_mask_crop = cv2.warpAffine(
-        _enhancer_cache['mask'], inv_crop, (crop_w, crop_h),
-        borderMode=cv2.BORDER_CONSTANT, borderValue=0,
-    )
-
-    target_crop = frame[y1p:y2p, x1p:x2p]
-
-    if _HAS_TORCH_CUDA:
-        # Upload uint8 alpha — smaller transfer, scale on device.
-        mask_t = torch.from_numpy(inv_mask_crop).cuda().float().mul_(1.0 / 255.0).unsqueeze(2)
-        enhanced_t = torch.from_numpy(inv_restored_crop).float().cuda()
-        target_t = torch.from_numpy(target_crop).float().cuda()
-        blended = (mask_t * enhanced_t + (1.0 - mask_t) * target_t
-                   ).to(torch.uint8).cpu().numpy()
-        frame[y1p:y2p, x1p:x2p] = blended
-    else:
-        # Fused uint8 blend via cv2 SIMD — ~7× faster than the float32 round-trip.
-        alpha_3c = cv2.merge([inv_mask_crop, inv_mask_crop, inv_mask_crop])
-        inv_alpha = 255 - alpha_3c
-        a_enh = cv2.multiply(inv_restored_crop, alpha_3c, scale=1.0 / 255.0)
-        a_tgt = cv2.multiply(target_crop, inv_alpha, scale=1.0 / 255.0)
-        frame[y1p:y2p, x1p:x2p] = cv2.add(a_enh, a_tgt)
-
-    return frame
-
-
 def _preprocess_face(aligned_face: np.ndarray) -> np.ndarray:
     """
     Convert an aligned BGR uint8 face image to the ONNX model input tensor.
@@ -281,11 +152,9 @@ def _postprocess_face(output: np.ndarray) -> np.ndarray:
 # Cache for temporal enhancement skipping in live mode.
 # GFPGAN output barely changes between consecutive frames (same face,
 # same position), so we run inference every _ENH_INTERVAL frames and
-# reuse the cached enhanced face + affine matrix in between.
+# reuse the cached enhanced face with the current transform in between.
 _enh_live_cache: dict = {
     'enhanced_bgr': None,
-    'affine_matrix': None,
-    'align_size': 0,
     'frame_count': 0,
 }
 _ENH_INTERVAL = 2  # run inference every N frames, paste cached result otherwise
@@ -332,20 +201,13 @@ def enhance_face(temp_frame: Frame, detected_faces=None) -> Frame:
         run_inference_this_frame = True
 
     for face in faces:
-        if not hasattr(face, "kps") or face.kps is None:
+        # Re-align cached crops too, so they follow the current frame's face.
+        matrix, inverse = _get_face_affine(face, align_size, FFHQ_TEMPLATE)
+        if matrix is None:
             continue
-
-        landmarks_5 = face.kps.astype(np.float32)
-        if landmarks_5.shape[0] < 5:
-            continue
-
         if run_inference_this_frame:
-            aligned_face, affine_matrix = _align_face(
-                temp_frame, landmarks_5, output_size=align_size
-            )
-            if aligned_face is None or affine_matrix is None:
-                continue
-
+            aligned_face = cv2.warpAffine(temp_frame, matrix, (align_size, align_size),
+                                          borderMode=cv2.BORDER_REPLICATE)
             try:
                 with THREAD_SEMAPHORE:
                     from modules.processors.frame._onnx_enhancer import (
@@ -363,27 +225,14 @@ def enhance_face(temp_frame: Frame, detected_faces=None) -> Frame:
                         interpolation=cv2.INTER_LANCZOS4,
                     )
 
-                # Cache for reuse on next frame
                 if use_cache:
                     _enh_live_cache['enhanced_bgr'] = enhanced_bgr
-                    _enh_live_cache['affine_matrix'] = affine_matrix
-                    _enh_live_cache['align_size'] = align_size
-
-                _paste_back(
-                    temp_frame, enhanced_bgr, affine_matrix, output_size=align_size
-                )
             except Exception as e:
                 print(f"{NAME}: Error enhancing a face: {e}")
                 continue
         else:
-            # Reuse cached enhanced face — just paste back onto current frame
-            cached = _enh_live_cache
-            if cached['enhanced_bgr'] is not None:
-                _paste_back(
-                    temp_frame, cached['enhanced_bgr'],
-                    cached['affine_matrix'],
-                    output_size=cached['align_size'],
-                )
+            enhanced_bgr = _enh_live_cache['enhanced_bgr']
+        paste_face(temp_frame, enhanced_bgr, inverse, getattr(face, "bbox", None))
         if not many_faces_mode:
             break  # single-face live mode — only process first face
 

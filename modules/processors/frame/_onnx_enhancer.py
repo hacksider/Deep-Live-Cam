@@ -15,6 +15,7 @@ import onnxruntime
 
 import modules.globals
 from modules.platform_info import OPENVINO_PROVIDER_CONFIG
+from modules.processors.frame._face_blend import paste_face
 
 IS_APPLE_SILICON = platform.system() == "Darwin" and platform.machine() == "arm64"
 
@@ -162,19 +163,19 @@ def postprocess_face(output: np.ndarray) -> np.ndarray:
     return img
 
 
-def _get_face_affine(face: Any, input_size: int):
-    """Compute affine transform to align a face to GPEN input space.
+# GPEN's five-point template from 230217e. Its crop is tighter than the
+# swapper's ArcFace crop, especially around the eyes and mouth.
+GPEN_TEMPLATE = np.float32([
+    [0.31556875, 0.4615741],
+    [0.68262291, 0.4615741],
+    [0.50009375, 0.6405054],
+    [0.34947187, 0.8246919],
+    [0.65343645, 0.8246919],
+])
 
-    Returns (M, inv_M) — forward and inverse affine matrices.
-    """
-    template = np.array([
-        [0.31556875, 0.4615741],
-        [0.68262291, 0.4615741],
-        [0.50009375, 0.6405054],
-        [0.34947187, 0.8246919],
-        [0.65343645, 0.8246919],
-    ], dtype=np.float32) * input_size
 
+def _get_face_affine(face: Any, input_size: int, template=GPEN_TEMPLATE):
+    """Return the enhancer's frame-to-crop transform and its inverse."""
     landmarks = None
     if hasattr(face, "kps") and face.kps is not None:
         landmarks = face.kps.astype(np.float32)
@@ -188,14 +189,14 @@ def _get_face_affine(face: Any, input_size: int):
             lm106[61],  # right mouth
         ], dtype=np.float32)
 
-    if landmarks is None or len(landmarks) < 5:
+    if (landmarks is None or landmarks[:5].shape != (5, 2)
+            or not np.isfinite(landmarks[:5]).all()):
         return None, None
 
-    M = cv2.estimateAffinePartial2D(landmarks, template, method=cv2.LMEDS)[0]
-    if M is None:
+    M, _ = cv2.estimateAffinePartial2D(landmarks[:5], template * input_size, method=cv2.LMEDS)
+    if M is None or not np.isfinite(M).all():
         return None, None
-    inv_M = cv2.invertAffineTransform(M)
-    return M, inv_M
+    return M, cv2.invertAffineTransform(M)
 
 
 def enhance_face_onnx(
@@ -220,25 +221,4 @@ def enhance_face_onnx(
         output = run_inference(session, input_name, blob)
     enhanced = postprocess_face(output)
 
-    # Create mask for blending (feathered edges)
-    mask = np.ones((input_size, input_size), dtype=np.float32)
-    border = max(1, input_size // 16)
-    mask[:border, :] = np.linspace(0, 1, border)[:, np.newaxis]
-    mask[-border:, :] = np.linspace(1, 0, border)[:, np.newaxis]
-    mask[:, :border] = np.minimum(mask[:, :border], np.linspace(0, 1, border)[np.newaxis, :])
-    mask[:, -border:] = np.minimum(mask[:, -border:], np.linspace(1, 0, border)[np.newaxis, :])
-
-    h, w = frame.shape[:2]
-    warped_enhanced = cv2.warpAffine(
-        enhanced, inv_M, (w, h),
-        flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0),
-    )
-    warped_mask = cv2.warpAffine(
-        mask, inv_M, (w, h),
-        flags=cv2.INTER_LINEAR, borderValue=0,
-    )
-
-    mask_3ch = warped_mask[:, :, np.newaxis]
-    result = (warped_enhanced.astype(np.float32) * mask_3ch +
-              frame.astype(np.float32) * (1.0 - mask_3ch))
-    return np.clip(result, 0, 255).astype(np.uint8)
+    return paste_face(frame.copy(), enhanced, inv_M, getattr(face, "bbox", None), gpen=True)
