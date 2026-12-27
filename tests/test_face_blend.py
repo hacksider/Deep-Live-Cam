@@ -58,7 +58,19 @@ class FaceBlendTest(unittest.TestCase):
         with patch.object(face_swapper, "_HAS_TORCH_CUDA", False):
             result = face_swapper.paste_swapped_face(
                 np.zeros_like(crop), crop, np.eye(2, 3, dtype=np.float32), self.face)
-        np.testing.assert_array_equal(result[:, :, 0], expected)
+        # Only the outer eight pixels of the crop should change.
+        np.testing.assert_array_equal(result[8:-8, 8:-8, 0], expected[8:-8, 8:-8])
+
+    def test_swap_fades_to_background_on_all_four_crop_edges(self):
+        crop = np.full((128, 128, 3), 255, np.uint8)
+        matrix = np.float32([[1, 0, -116], [0, 1, -96]])
+        result = face_swapper.paste_swapped_face(self.frame.copy(), crop, matrix, self.face)
+        region = result[96:224, 116:244]
+        np.testing.assert_array_equal(region[[0, -1], :], 24)
+        np.testing.assert_array_equal(region[:, [0, -1]], 24)
+        # Clearing just the border would move the sharp seam one pixel inward.
+        for axis in (0, 1):
+            self.assertLess(np.abs(np.diff(result[:, :, 0].astype(int), axis=axis)).max(), 30)
 
     def test_gfpgan_preserves_background(self):
         info = SimpleNamespace(name="input", shape=(1, 3, 512, 512))
