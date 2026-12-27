@@ -322,6 +322,13 @@ class ExtractFramesTests(unittest.TestCase):
         self.assertIn("fps=25/1,format=rgb24", args)
         self.assertEqual(args[args.index("-vsync") + 1], "0")
 
+    def test_result_of_ffmpeg_is_returned(self) -> None:
+        utilities = _load_utilities_module()
+
+        for result in (True, False):
+            with mock.patch.object(utilities, "run_ffmpeg", return_value=result):
+                self.assertIs(utilities.extract_frames("demo.mp4", "25/1"), result)
+
     def test_only_the_generated_sequence_is_cleaned_up(self) -> None:
         utilities = _load_utilities_module()
         present = ["tmp/0001.png", "tmp/notes.png", "tmp/123.png", "tmp/0002.PNG", "tmp/12345.png"]

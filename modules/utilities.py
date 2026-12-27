@@ -168,7 +168,7 @@ def get_start_times(target_path: str):
     return timeline, video
 
 
-def extract_frames(target_path: str, fps_str: str = None) -> None:
+def extract_frames(target_path: str, fps_str: str = None) -> bool:
     """Extract frames as a constant-frame-rate image sequence.
 
     The fps filter resamples variable-frame-rate sources to a constant rate,
@@ -184,7 +184,7 @@ def extract_frames(target_path: str, fps_str: str = None) -> None:
         stem, ext = os.path.splitext(os.path.basename(stale_frame))
         if ext.lower() == ".png" and stem.isdigit() and len(stem) >= 4:
             os.remove(stale_frame)
-    run_ffmpeg(
+    return run_ffmpeg(
         [
             "-i", target_path,
             "-vf", f"fps={target_fps},format=rgb24",
