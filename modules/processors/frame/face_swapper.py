@@ -10,6 +10,7 @@ import modules.globals
 import modules.processors.frame.core
 from insightface.utils import face_align
 from modules import imread_unicode, imwrite_unicode
+from modules.processors.frame._face_blend import face_region, paste_face
 from modules.core import update_status
 from modules.face_analyser import get_one_face, get_many_faces, default_source_face
 from modules.typing import Face, Frame
@@ -32,39 +33,8 @@ NAME = "DLC.FACE-SWAPPER"
 PREVIOUS_FRAME_RESULT = None # Stores the final processed frame from the previous step
 # --- END: Added for Interpolation ---
 
-# --- Poisson blend (ported from deep-live-cam-gumroad-edition) ---
-# Root-cause fix for the "wobble": the blend mask is NOT built from the
-# independently-detected 106-pt landmarks (they jitter sub-pixel every frame
-# and seamlessClone is hyper-sensitive to its mask boundary). Instead it is
-# derived from the swap's OWN affine transform (M) + the swapped pixels
-# (bgr_fake), so the mask is locked exactly to where the swapped face was
-# placed — no independent jitter source, no EMA, no lag. The mask is cached
-# when the face is nearly still so an identical array is reused (zero wobble).
-_ELLIPTICAL_MASK_CACHE: dict = {}
 _poisson_cached_mask: Optional[np.ndarray] = None
 _poisson_cached_key: Optional[tuple] = None
-
-
-def _create_elliptical_mask(size: Tuple[int, int]) -> np.ndarray:
-    """Fixed, heavily-blurred elliptical mask in aligned-face space.
-
-    Geometry-based (not content-adaptive) and cached by size — identical
-    every frame for the same model input size, so it contributes no jitter.
-    """
-    global _ELLIPTICAL_MASK_CACHE
-    if size in _ELLIPTICAL_MASK_CACHE:
-        return _ELLIPTICAL_MASK_CACHE[size]
-    h, w = size
-    center = (w // 2, h // 2)
-    axes = (int(w * 0.44), int(h * 0.44))
-    mask = np.zeros((h, w), dtype=np.float32)
-    cv2.ellipse(mask, center, axes, 0, 0, 360, 1, -1)
-    if h * w < 65536:
-        mask = cv2.GaussianBlur(mask, (31, 31), 12)
-    else:
-        mask = gpu_gaussian_blur(mask, (31, 31), 12)
-    _ELLIPTICAL_MASK_CACHE[size] = mask
-    return mask
 
 
 def _forehead_gradient(face: Face, height: float) -> Optional[Tuple[int, int]]:
@@ -96,18 +66,6 @@ def _forehead_gradient(face: Face, height: float) -> Optional[Tuple[int, int]]:
     return None
 
 
-def _fade_forehead(alpha: np.ndarray, origin_y: int, gradient: Tuple[int, int]) -> None:
-    """Multiply only the affected rows of a warped face mask, never its cached template."""
-    start, end = gradient
-    first = max(0, start - origin_y)
-    stop = min(len(alpha), end - origin_y)
-    alpha[:first] = 0
-    if first < stop:
-        rows = np.arange(first, stop, dtype=np.float32) + origin_y
-        weights = (rows - start) / (end - start)
-        alpha[first:stop] = alpha[first:stop] * weights[:, None]
-
-
 def _apply_poisson_blend(swapped_frame: Frame, original_frame: Frame,
                          target_face: Face, affine_matrix: np.ndarray = None,
                          bgr_fake: np.ndarray = None,
@@ -121,53 +79,26 @@ def _apply_poisson_blend(swapped_frame: Frame, original_frame: Frame,
     """
     global _poisson_cached_mask, _poisson_cached_key
     try:
-        # ---- Preferred: blend ONLY the genuinely-swapped region ----
-        # Use the exact paste-back mask (warped elliptical mask), eroded so
-        # the Poisson seam sits on solidly-swapped pixels only.
         if affine_matrix is not None and bgr_fake is not None:
-            try:
-                h, w = swapped_frame.shape[:2]
-                fh, fw = bgr_fake.shape[:2]
-                inv = cv2.invertAffineTransform(affine_matrix)
-                corners = np.array([[0, 0, 1], [fw, 0, 1], [fw, fh, 1], [0, fh, 1]],
-                                   dtype=np.float32)
-                t = corners @ inv.T
-                px1 = max(0, int(np.floor(t[:, 0].min())))
-                py1 = max(0, int(np.floor(t[:, 1].min())))
-                px2 = min(w, int(np.ceil(t[:, 0].max())))
-                py2 = min(h, int(np.ceil(t[:, 1].max())))
-                rw, rh = px2 - px1, py2 - py1
-                if rw > 8 and rh > 8:
-                    roi_aff = inv.copy()
-                    roi_aff[0, 2] -= px1
-                    roi_aff[1, 2] -= py1
-                    fm = _create_elliptical_mask((fh, fw))
-                    mroi = cv2.warpAffine(fm, roi_aff, (rw, rh),
-                                          flags=cv2.INTER_LINEAR,
-                                          borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-                    if forehead is not None:
-                        _fade_forehead(mroi, py1, forehead)
-                    bin_roi = np.where(mroi > 0.5, np.uint8(255), np.uint8(0))
-                    k = max(3, (min(rw, rh) // 20) | 1)
-                    bin_roi = cv2.erode(bin_roi,
-                                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
-                    bx, by, bw, bh = cv2.boundingRect(bin_roi)
-                    if bw > 0 and bh > 0:
-                        mx1, my1 = px1 + bx, py1 + by
-                        mx2, my2 = mx1 + bw - 1, my1 + bh - 1
-                        # seamlessClone needs the cloned region off the border
-                        if mx1 > 0 and my1 > 0 and mx2 < w - 1 and my2 < h - 1:
-                            mask = np.zeros((h, w), dtype=np.uint8)
-                            mask[py1:py2, px1:px2] = bin_roi
-                            center = (mx1 + bw // 2, my1 + bh // 2)
-                            blended = cv2.seamlessClone(swapped_frame, original_frame,
-                                                        mask, center, cv2.NORMAL_CLONE)
-                            np.copyto(swapped_frame[my1:my2 + 1, mx1:mx2 + 1],
-                                      blended[my1:my2 + 1, mx1:mx2 + 1],
-                                      where=mask[my1:my2 + 1, mx1:mx2 + 1, None].astype(bool))
-                            return swapped_frame
-            except Exception:
-                pass  # fall through to the robust bbox-ellipse path below
+            region = face_region(swapped_frame, cv2.invertAffineTransform(affine_matrix),
+                                 bgr_fake.shape[0], getattr(target_face, "bbox", None), forehead)
+            if region is None:
+                return swapped_frame
+            roi, _, alpha, x, y = region
+            # Keep the seam on solid swapped pixels and preserve the feather.
+            mask = cv2.compare(alpha, 0.5, cv2.CMP_GT)
+            k = max(3, (min(mask.shape) // 20) | 1)
+            mask = cv2.erode(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+            bx, by, bw, bh = cv2.boundingRect(mask)
+            h, w = swapped_frame.shape[:2]
+            if (bw <= 2 or bh <= 2 or x + bx <= 0 or y + by <= 0
+                    or x + bx + bw >= w or y + by + bh >= h):
+                return swapped_frame
+            center = (x + bx + bw // 2, y + by + bh // 2)
+            blended = cv2.seamlessClone(roi, original_frame, mask.copy(), center, cv2.NORMAL_CLONE)
+            np.copyto(roi, blended[y:y + roi.shape[0], x:x + roi.shape[1]],
+                      where=mask[:, :, None].astype(bool))
+            return swapped_frame
         # The fallback ellipse would blend over the protected hairline.
         if forehead is not None:
             return swapped_frame
@@ -359,38 +290,6 @@ try:
 except ImportError:
     pass
 
-# Cache for paste-back
-_paste_cache = {
-    'soft_alpha': None,  # feathered alpha mask in aligned-face space
-    'alpha_size': 0,
-}
-
-
-def _get_soft_alpha(size: int) -> np.ndarray:
-    """Feathered alpha template in aligned-face space, cached.
-
-    The legacy paste-back eroded and Gaussian-blurred the warped mask in
-    output coordinates with kernels scaled to the output face size, which
-    made the per-frame cost quartic in face linear size. Doing the same
-    erode+blur once in aligned space and then warping the *soft* mask
-    per-frame gives a visually equivalent feather at O(crop_area) cost —
-    the feather radius scales naturally with the affine transform.
-    """
-    if _paste_cache['alpha_size'] != size:
-        # Elliptical (not square) template — matches the gumroad edition's
-        # _create_elliptical_mask. A full/eroded square leaves the aligned
-        # crop's corners near-opaque, so the swapped square's straight edges
-        # show as a visible box on the face. An ellipse (axes 0.44*size) zeroes
-        # the corners and the heavy blur feathers smoothly into the original.
-        center = (size // 2, size // 2)
-        axes = (int(size * 0.44), int(size * 0.44))
-        mask = np.zeros((size, size), dtype=np.uint8)
-        cv2.ellipse(mask, center, axes, 0, 0, 360, 255, -1)
-        mask = cv2.GaussianBlur(mask, (31, 31), 12)
-        _paste_cache['soft_alpha'] = mask  # uint8 [0, 255] — blended via cv2 SIMD ops
-        _paste_cache['alpha_size'] = size
-    return _paste_cache['soft_alpha']
-
 # CUDA graph swap session cache
 _cuda_graph_session = {
     'session': None,
@@ -497,69 +396,9 @@ def _cuda_graph_swap_inference(blob: np.ndarray, latent: np.ndarray) -> np.ndarr
 
 
 def _fast_paste_back(target_img: Frame, bgr_fake: np.ndarray, aimg: np.ndarray, M: np.ndarray,
-                     forehead: Optional[Tuple[int, int]] = None) -> Frame:
-    """Paste bgr_fake back onto target_img via the inverse affine of M.
-
-    Restricts work to the face bbox in output coordinates and warps a
-    precomputed feathered alpha template per-frame instead of running a
-    size-scaled erode+blur on the warped mask. Cost is O(crop_area) regardless
-    of how much of the frame the face occupies.
-    """
-    h, w = target_img.shape[:2]
-    face_h, face_w = aimg.shape[:2]
-    # inswapper's aligned-face space is square (128x128). _get_soft_alpha
-    # caches a single NxN template keyed by N, so fail loudly if that ever
-    # stops being true rather than silently mis-warping the alpha mask.
-    assert face_h == face_w, f"Expected square aligned face, got {face_h}x{face_w}"
-    IM = cv2.invertAffineTransform(M)
-
-    # Bbox in output coords from the affine corners of the aligned-face square.
-    corners = np.array(
-        [[0, 0], [face_w, 0], [face_w, face_h], [0, face_h]], dtype=np.float32
-    )
-    transformed = (IM[:, :2] @ corners.T).T + IM[:, 2]
-    x1 = int(np.floor(transformed[:, 0].min()))
-    x2 = int(np.ceil(transformed[:, 0].max()))
-    y1 = int(np.floor(transformed[:, 1].min()))
-    y2 = int(np.ceil(transformed[:, 1].max()))
-    if x1 >= x2 or y1 >= y2:
-        return target_img
-
-    # Small interpolation margin only — the feather is baked into the template.
-    pad = 2
-    y1p, y2p = max(0, y1 - pad), min(h, y2 + pad + 1)
-    x1p, x2p = max(0, x1 - pad), min(w, x2 + pad + 1)
-
-    IM_crop = IM.copy()
-    IM_crop[0, 2] -= x1p
-    IM_crop[1, 2] -= y1p
-    crop_w, crop_h = x2p - x1p, y2p - y1p
-
-    soft_alpha = _get_soft_alpha(face_h)
-    bgr_fake_crop = cv2.warpAffine(bgr_fake, IM_crop, (crop_w, crop_h), borderMode=cv2.BORDER_REPLICATE)
-    alpha_crop = cv2.warpAffine(soft_alpha, IM_crop, (crop_w, crop_h), borderValue=0)
-    if forehead is not None:
-        _fade_forehead(alpha_crop, y1p, forehead)
-
-    target_crop = target_img[y1p:y2p, x1p:x2p]
-
-    if _HAS_TORCH_CUDA:
-        # Scale alpha to [0, 1] on device — cheaper to upload uint8 than float.
-        mask_t = torch.from_numpy(alpha_crop).cuda().float().mul_(1.0 / 255.0).unsqueeze(2)
-        fake_t = torch.from_numpy(bgr_fake_crop).float().cuda()
-        tgt_t = torch.from_numpy(target_crop).float().cuda()
-        blended = (mask_t * fake_t + (1.0 - mask_t) * tgt_t).to(torch.uint8).cpu().numpy()
-        target_img[y1p:y2p, x1p:x2p] = blended
-    else:
-        # Fused uint8 blend via cv2 SIMD — no float32 round-trip.
-        # Measured ~7-8× faster than the old numpy float32 path on a 1000×1000 crop.
-        alpha_3c = cv2.merge([alpha_crop, alpha_crop, alpha_crop])
-        inv_alpha = 255 - alpha_3c
-        a_fake = cv2.multiply(bgr_fake_crop, alpha_3c, scale=1.0 / 255.0)
-        a_tgt = cv2.multiply(target_crop, inv_alpha, scale=1.0 / 255.0)
-        target_img[y1p:y2p, x1p:x2p] = cv2.add(a_fake, a_tgt)
-
-    return target_img
+                     forehead: Optional[Tuple[int, int]] = None, bbox=None) -> Frame:
+    """Compatibility entry point for the standalone pipeline benchmark."""
+    return paste_face(target_img, bgr_fake, cv2.invertAffineTransform(M), bbox, forehead)
 
 
 def swap_face(source_face: Face, target_face: Face, temp_frame: Frame) -> Frame:
@@ -608,16 +447,12 @@ def paste_swapped_face(temp_frame: Frame, bgr_fake: np.ndarray, M: np.ndarray, t
     ``M`` is the alignment of ``target_face`` in ``temp_frame``. The mouth
     mask, Poisson blend and opacity settings are applied here.
     """
-    # _fast_paste_back writes in-place on the GPU path.  Only copy when
-    # mouth_mask or opacity < 1 need an unmodified original.
     opacity = getattr(modules.globals, "opacity", 1.0)
     opacity = max(0.0, min(1.0, opacity))
     mouth_mask_enabled = getattr(modules.globals, "mouth_mask", False)
     poisson_blend_enabled = getattr(modules.globals, "poisson_blend", False)
-    # Poisson blend's seamlessClone needs the genuine pre-swap frame as its
-    # destination. Without this, original_frame aliases temp_frame, which
-    # _fast_paste_back mutates in place — so seamlessClone would blend the
-    # swapped face onto the already-swapped frame (no visible effect).
+    # The face blend writes in place. Save the original only for effects
+    # that need the pre-swap pixels.
     needs_original = opacity < 1.0 or mouth_mask_enabled or poisson_blend_enabled
     if needs_original:
         original_frame = temp_frame.copy()
@@ -631,13 +466,9 @@ def paste_swapped_face(temp_frame: Frame, bgr_fake: np.ndarray, M: np.ndarray, t
         if not temp_frame.flags['C_CONTIGUOUS']:
             temp_frame = np.ascontiguousarray(temp_frame)
 
-        # Pass a dummy aimg with correct shape — _fast_paste_back only uses aimg.shape
-        # to create the white mask. Avoids redundant norm_crop2 (~0.6ms).
-        _face_size = bgr_fake.shape[0]
-        _aimg_dummy = np.empty((_face_size, _face_size, 3), dtype=np.uint8)
-
         forehead = _forehead_gradient(target_face, modules.globals.forehead_height)
-        swapped_frame = _fast_paste_back(temp_frame, bgr_fake, _aimg_dummy, M, forehead)
+        swapped_frame = paste_face(temp_frame, bgr_fake, cv2.invertAffineTransform(M),
+                                   getattr(target_face, "bbox", None), forehead)
 
     except Exception as e:
         print(f"Error during face swap: {e}")
