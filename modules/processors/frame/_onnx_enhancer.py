@@ -12,7 +12,6 @@ from typing import Any
 import cv2
 import numpy as np
 import onnxruntime
-from insightface.utils import face_align
 
 import modules.globals
 from modules.platform_info import OPENVINO_PROVIDER_CONFIG
@@ -164,11 +163,19 @@ def postprocess_face(output: np.ndarray) -> np.ndarray:
     return img
 
 
-def _get_face_affine(face: Any, input_size: int):
-    """Align an enhancer crop to the same five points as the swapper.
+# GPEN's five-point template from 230217e. Its crop is tighter than the
+# swapper's ArcFace crop, especially around the eyes and mouth.
+GPEN_TEMPLATE = np.float32([
+    [0.31556875, 0.4615741],
+    [0.68262291, 0.4615741],
+    [0.50009375, 0.6405054],
+    [0.34947187, 0.8246919],
+    [0.65343645, 0.8246919],
+])
 
-    Returns (M, inv_M) — forward and inverse affine matrices.
-    """
+
+def _get_face_affine(face: Any, input_size: int, template=GPEN_TEMPLATE):
+    """Return the enhancer's frame-to-crop transform and its inverse."""
     landmarks = None
     if hasattr(face, "kps") and face.kps is not None:
         landmarks = face.kps.astype(np.float32)
@@ -186,11 +193,8 @@ def _get_face_affine(face: Any, input_size: int):
             or not np.isfinite(landmarks[:5]).all()):
         return None, None
 
-    # Scale the 128px ArcFace alignment about pixel centers.
-    scale = input_size / 128
-    M = face_align.estimate_norm(landmarks[:5], 128) * scale
-    M[:, 2] += (scale - 1) / 2
-    if not np.isfinite(M).all():
+    M, _ = cv2.estimateAffinePartial2D(landmarks[:5], template * input_size, method=cv2.LMEDS)
+    if M is None or not np.isfinite(M).all():
         return None, None
     return M, cv2.invertAffineTransform(M)
 
@@ -217,4 +221,4 @@ def enhance_face_onnx(
         output = run_inference(session, input_name, blob)
     enhanced = postprocess_face(output)
 
-    return paste_face(frame.copy(), enhanced, inv_M, getattr(face, "bbox", None))
+    return paste_face(frame.copy(), enhanced, inv_M, getattr(face, "bbox", None), gpen=True)

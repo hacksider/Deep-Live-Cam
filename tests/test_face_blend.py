@@ -1,4 +1,4 @@
-"""Use a contrasting model output to expose any crop leaking onto the background."""
+"""Verify the original swap coverage and the separate enhancer edge masks."""
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -37,6 +37,29 @@ class FaceBlendTest(unittest.TestCase):
                 result = gpen.enhance_face_onnx(self.frame.copy(), self.face, session, size)
                 self.check_blend(result)
 
+    def test_gpen_alignment_matches_original_template(self):
+        points = np.float32([[0.31556875, 0.4615741], [0.68262291, 0.4615741],
+                             [0.50009375, 0.6405054], [0.34947187, 0.8246919],
+                             [0.65343645, 0.8246919]])
+        for size in (256, 512):
+            expected, _ = cv2.estimateAffinePartial2D(self.face.kps, points * size, method=cv2.LMEDS)
+            forward, inverse = gpen._get_face_affine(self.face, size)
+            np.testing.assert_array_equal(forward, expected)
+            np.testing.assert_array_equal(inverse, cv2.invertAffineTransform(expected))
+
+    def test_swap_preserves_original_cheek_and_jaw_coverage(self):
+        # The 230217e swap mask was defined in crop space and wasn't clipped
+        # by the detector box. A white crop on black exposes the exact alpha.
+        mask = np.zeros((128, 128), np.uint8)
+        cv2.ellipse(mask, (64, 64), (56, 56), 0, 0, 360, 255, -1)
+        expected = cv2.GaussianBlur(mask, (31, 31), 12)
+        crop = np.full((128, 128, 3), 255, np.uint8)
+        self.face.bbox = np.float32([24, 14, 104, 114])
+        with patch.object(face_swapper, "_HAS_TORCH_CUDA", False):
+            result = face_swapper.paste_swapped_face(
+                np.zeros_like(crop), crop, np.eye(2, 3, dtype=np.float32), self.face)
+        np.testing.assert_array_equal(result[:, :, 0], expected)
+
     def test_gfpgan_preserves_background(self):
         info = SimpleNamespace(name="input", shape=(1, 3, 512, 512))
         session = SimpleNamespace(get_inputs=lambda: [info])
@@ -61,14 +84,15 @@ class FaceBlendTest(unittest.TestCase):
 
     def test_rotated_swap_and_clipped_face(self):
         crop = np.full((128, 128, 3), 255, np.uint8)
-        matrix = cv2.getRotationMatrix2D((180, 160), 12, 0.48)
-        matrix[:, 2] += [64 - 180, 64 - 160]
+        # Use exact multiples of 1/8 in the frame-to-crop transform so
+        # OpenCV samples the same pixels after shifting the ROI origin.
+        matrix = np.float64([[0.5, 0.125, -46], [-0.125, 0.5, 6.5]])
         result = face_swapper.paste_swapped_face(self.frame.copy(), crop, matrix, self.face)
-        self.check_blend(result)
+        self.assertGreater(result[160, 105, 0], 230)
+        self.assertGreater(result[240, 180, 0], 230)
+        np.testing.assert_array_equal(result[:10], self.frame[:10])
         matrix[:, 2] += matrix[:, :2] @ [160, 0]
         self.face.bbox[::2] -= 160
         clipped = face_swapper.paste_swapped_face(self.frame.copy(), crop, matrix, self.face)
-        # OpenCV's fixed-point affine sampling can round one level differently
-        # when the clipped region changes the transform's origin.
-        np.testing.assert_allclose(clipped[:, :100], result[:, 160:260], atol=1)
-        np.testing.assert_array_equal(clipped[:, 100:], self.frame[:, 100:])
+        np.testing.assert_array_equal(clipped[:, :200], result[:, 160:])
+        np.testing.assert_array_equal(clipped[:, 200:], self.frame[:, 200:])

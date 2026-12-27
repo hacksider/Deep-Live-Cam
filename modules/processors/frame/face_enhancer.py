@@ -32,6 +32,16 @@ models_dir = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(abs_dir))), "models"
 )
 
+# GFPGAN uses the original FFHQ alignment, independently of GPEN.
+FFHQ_TEMPLATE = np.float32([
+    [192.98138, 239.94708],
+    [318.90277, 240.19366],
+    [256.63416, 314.01935],
+    [201.26117, 371.41043],
+    [313.08905, 371.15118],
+]) / 512
+
+
 def pre_check() -> bool:
     from modules.model_downloader import ensure_model
 
@@ -192,7 +202,7 @@ def enhance_face(temp_frame: Frame, detected_faces=None) -> Frame:
 
     for face in faces:
         # Re-align cached crops too, so they follow the current frame's face.
-        matrix, inverse = _get_face_affine(face, align_size)
+        matrix, inverse = _get_face_affine(face, align_size, FFHQ_TEMPLATE)
         if matrix is None:
             continue
         if run_inference_this_frame:
