@@ -1,17 +1,86 @@
+import platform
+import re
+import threading
+import time
+import warnings
+from dataclasses import dataclass
+from typing import Callable, Optional, Tuple
+
 import cv2
 import numpy as np
-import time
-from typing import Optional, Tuple, Callable
-import platform
-import threading
 
-# Only import Windows-specific library if on Windows
-if platform.system() == "Windows":
-    from pygrabber.dshow_graph import FilterGraph
+
+@dataclass
+class WindowsCamera:
+    # A device can have different indices in the two lists, or appear in only one.
+    dshow_index: int | None = None
+    msmf_index: int | None = None
+
+
+CameraIndex = int | WindowsCamera
+
+
+def get_windows_cameras() -> tuple[list[CameraIndex], list[str]]:
+    """List Windows devices without building a filter graph or opening a stream."""
+    try:
+        from cv2_enumerate_cameras import enumerate_cameras
+    except (ImportError, OSError) as exc:
+        warnings.warn(f"Could not load cv2_enumerate_cameras: {exc}")
+        return [], ["No cameras found"]
+
+    cameras: list[CameraIndex] = []
+    names = []
+    by_path: dict[str, WindowsCamera] = {}
+    for backend, label in ((cv2.CAP_DSHOW, "DirectShow"), (cv2.CAP_MSMF, "Media Foundation")):
+        try:
+            devices = enumerate_cameras(backend)
+        except Exception as exc:
+            warnings.warn(f"{label} camera enumeration failed: {exc}")
+            continue
+
+        for device in devices:
+            # Windows uses different interface class GUIDs for the same device.
+            # Keep the instance and suffix. Names alone can match distinct cameras.
+            path = re.sub(r"#\{[0-9a-f-]{36}\}", "", (device.path or "").casefold(), count=1)
+            if backend == cv2.CAP_DSHOW:
+                camera = WindowsCamera(dshow_index=device.index)
+                if path:
+                    by_path[path] = camera
+            elif path in by_path:
+                by_path.pop(path).msmf_index = device.index
+                continue
+            else:
+                camera = WindowsCamera(msmf_index=device.index)
+            cameras.append(camera)
+            names.append(device.name or f"Camera {device.index}")
+    return cameras, names or ["No cameras found"]
+
+
+def _open_windows_camera(device: CameraIndex, params: list[int]) -> cv2.VideoCapture | None:
+    if isinstance(device, int):
+        device = WindowsCamera(dshow_index=device)
+    for index, backend in ((device.dshow_index, cv2.CAP_DSHOW),
+                           (device.msmf_index, cv2.CAP_MSMF)):
+        if index is None:
+            continue
+        # Some virtual cameras reject MJPG or a requested resolution / FPS.
+        # Retry their native format before changing backends.
+        for args in ((index, backend, params), (index, backend)):
+            cap = None
+            try:
+                cap = cv2.VideoCapture(*args)
+                # Drivers can report an open stream before they deliver frames.
+                if cap.isOpened() and any(cap.read()[0] for _ in range(3)):
+                    return cap
+            except (cv2.error, OSError, TypeError, SystemError):
+                pass
+            if cap is not None:
+                cap.release()
+    return None
 
 
 class VideoCapturer:
-    def __init__(self, device_index: int):
+    def __init__(self, device_index: CameraIndex):
         self.device_index = device_index
         self.frame_callback = None
         self._current_frame = None
@@ -23,27 +92,10 @@ class VideoCapturer:
         self.actual_height: int = 0
         self.actual_fps: float = 0.0
 
-        # Initialize Windows-specific components if on Windows
-        if platform.system() == "Windows":
-            self.graph = FilterGraph()
-            # Verify device exists
-            devices = self.graph.get_input_devices()
-            if self.device_index >= len(devices):
-                raise ValueError(
-                    f"Invalid device index {device_index}. Available devices: {len(devices)}"
-                )
-
     def start(self, width: int = 960, height: int = 540, fps: int = 60) -> bool:
         """Initialize and start video capture"""
         try:
             if platform.system() == "Windows":
-                # device_index comes from pygrabber.FilterGraph (DirectShow
-                # enumeration), so open with DSHOW first to preserve mapping.
-                # MSMF and DirectShow enumerate cameras in different orders, so
-                # opening MSMF with a DSHOW index silently selects the wrong
-                # camera. MSMF/ANY remain as fallbacks for cameras DSHOW can't
-                # open.
-                #
                 # Pass codec + resolution + fps as construction params (OpenCV
                 # 4.6+). DSHOW locks the pixel format at open time and ignores
                 # later cap.set(CAP_PROP_FOURCC, ...) — without this, DSHOW
@@ -57,20 +109,7 @@ class VideoCapturer:
                     cv2.CAP_PROP_FRAME_HEIGHT, height,
                     cv2.CAP_PROP_FPS, fps,
                 ]
-                capture_methods = [
-                    (self.device_index, cv2.CAP_DSHOW),
-                    (self.device_index, cv2.CAP_MSMF),
-                    (self.device_index, cv2.CAP_ANY),
-                ]
-
-                for dev_id, backend in capture_methods:
-                    try:
-                        self.cap = cv2.VideoCapture(dev_id, backend, open_params)
-                        if self.cap.isOpened():
-                            break
-                        self.cap.release()
-                    except Exception:
-                        continue
+                self.cap = _open_windows_camera(self.device_index, open_params)
             elif platform.system() == "Linux":
                 self.cap = cv2.VideoCapture(f"/dev/video{self.device_index}")
             else:
@@ -79,9 +118,7 @@ class VideoCapturer:
             if not self.cap or not self.cap.isOpened():
                 raise RuntimeError("Failed to open camera")
 
-            # Belt-and-braces: also set via cap.set() for backends that honor
-            # post-open changes (MSMF, V4L2). DSHOW ignores these, but the
-            # construction params above already handled it.
+            # Windows already negotiated its format at open time.
             if platform.system() != "Windows":
                 self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
                 self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)

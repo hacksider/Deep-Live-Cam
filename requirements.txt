@@ -17,4 +17,3 @@ onnxruntime-gpu==1.30.0; sys_platform != 'darwin'
 opennsfw2==0.18.0
 keras>=3.0.0
 protobuf>=6.33.5,<8
-pygrabber; sys_platform == 'win32'

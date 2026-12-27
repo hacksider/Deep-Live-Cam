@@ -76,10 +76,7 @@ from modules.utilities import (
     is_video,
 )
 from modules import imread_unicode
-from modules.video_capture import VideoCapturer
-
-if platform.system() == "Windows":
-    from pygrabber.dshow_graph import FilterGraph
+from modules.video_capture import CameraIndex, VideoCapturer, get_windows_cameras
 
 import json
 
@@ -412,26 +409,18 @@ def check_and_ignore_nsfw(target, destroy: Optional[Callable] = None) -> bool:
     return False
 
 
-# ─── camera enumeration (unchanged from tk version) ──────────────────────
+# ─── camera enumeration ─────────────────────────────────────────────────
 
 
-def get_available_cameras() -> Tuple[List[int], List[str]]:
+def get_available_cameras() -> Tuple[List[CameraIndex], List[str]]:
     if platform.system() == "Windows":
-        try:
-            graph = FilterGraph()
-            devices = graph.get_input_devices()
-            if devices:
-                return list(range(len(devices))), devices
-            return [], ["No cameras found"]
-        except Exception as exc:
-            print(f"Error detecting cameras: {exc}")
-            return [], ["No cameras found"]
+        return get_windows_cameras()
 
     if platform.system() == "Darwin":
         return [0, 1], ["Camera 0", "Camera 1"]
 
     # Linux probe
-    indices: List[int] = []
+    indices: List[CameraIndex] = []
     names: List[str] = []
     for i in range(10):
         cap = cv2.VideoCapture(f"/dev/video{i}")
@@ -1436,7 +1425,7 @@ class _ProcessingWorker(QThread):
 
 
 class WebcamPreviewWindow(QWidget):
-    def __init__(self, camera_index: int):
+    def __init__(self, camera_index: CameraIndex):
         super().__init__()
         self.setObjectName("preview")
         self.setWindowTitle("Live Preview")
@@ -1533,7 +1522,7 @@ class WebcamPreviewWindow(QWidget):
         event.accept()
 
 
-def _open_webcam_preview(camera_index: int) -> None:
+def _open_webcam_preview(camera_index: CameraIndex) -> None:
     global _WEBCAM_PREVIEW
     if _WEBCAM_PREVIEW is not None:
         _WEBCAM_PREVIEW.close()
@@ -1645,7 +1634,7 @@ class MapperDialog(QDialog):
 class LiveMapperDialog(QDialog):
     """Source × Target mapper for live webcam mode."""
 
-    def __init__(self, camera_index: int, mapping: list):
+    def __init__(self, camera_index: CameraIndex, mapping: list):
         super().__init__(_MAIN)
         self._camera_index = camera_index
         self._map = mapping
@@ -1757,7 +1746,7 @@ def _open_mapper_dialog(start_cb: Callable, mapping: list) -> None:
     _MAPPER.show()
 
 
-def _open_live_mapper_dialog(camera_index: int, mapping: list) -> None:
+def _open_live_mapper_dialog(camera_index: CameraIndex, mapping: list) -> None:
     global _LIVE_MAPPER
     close_mapper_window()
     _LIVE_MAPPER = LiveMapperDialog(camera_index, mapping)
