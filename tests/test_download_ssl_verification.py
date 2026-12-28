@@ -126,6 +126,36 @@ class ModelDownloaderTests(unittest.TestCase):
         self.assertIsInstance(context, ssl.SSLContext)
         self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(context.check_hostname)
+    def test_truncated_known_model_is_not_present(self):
+        # A known-size model smaller than MODEL_SIZES is a truncated
+        # download; is_present must report it missing so ensure_model()
+        # fetches it again instead of reusing a corrupt file forever.
+        model_downloader = _load_model_downloader()
+        sizes = {"known.onnx": 100, "pack/member.onnx": 50}
+        with tempfile.TemporaryDirectory() as tmp:
+            def write(rel, size):
+                path = os.path.join(tmp, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as handle:
+                    handle.write(b"x" * size)
+
+            with patch.dict(model_downloader.MODEL_SIZES, sizes, clear=True):
+                write("known.onnx", 99)
+                self.assertFalse(model_downloader.is_present("known.onnx", tmp))
+                write("known.onnx", 100)
+                self.assertTrue(model_downloader.is_present("known.onnx", tmp))
+                # Larger than expected may be a user's replacement model.
+                write("known.onnx", 140)
+                self.assertTrue(model_downloader.is_present("known.onnx", tmp))
+                write("known.onnx", 0)
+                self.assertFalse(model_downloader.is_present("known.onnx", tmp))
+                write("unknown.onnx", 3)
+                self.assertTrue(model_downloader.is_present("unknown.onnx", tmp))
+                self.assertFalse(model_downloader.is_present("absent.onnx", tmp))
+                write("member.onnx", 49)
+                self.assertFalse(
+                    model_downloader.is_present("pack/member.onnx", tmp)
+                )
 
 
 if __name__ == "__main__":
