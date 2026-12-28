@@ -15,7 +15,7 @@ def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-v", "error", *args], check=True)
 
 
-@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not installed")
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are needed")
 class RotatedVideoTimingTests(unittest.TestCase):
     def test_timing_of_a_rotated_video_that_starts_after_its_audio(self):
         with tempfile.TemporaryDirectory() as folder:
