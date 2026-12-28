@@ -6,6 +6,7 @@ import queue
 import threading
 import numpy as np
 import platform
+from google.protobuf.message import DecodeError
 import modules.globals
 import modules.processors.frame.core
 from insightface.utils import face_align
@@ -301,15 +302,13 @@ def get_face_swapper() -> Any:
                 if not os.path.exists(model_path):
                     update_status(f"No inswapper model found in {models_dir}.", NAME)
                     return None
-            # On Apple Silicon, rewrite Pad(reflect) → Slice+Concat so
-            # CoreML can run the entire model in a single partition on
-            # the Neural Engine instead of bouncing between CPU and ANE.
-            if IS_APPLE_SILICON:
-                from modules.onnx_optimize import optimize_for_coreml
-                model_path = optimize_for_coreml(model_path)
-
-            update_status(f"Loading face swapper model from: {model_path}", NAME)
             try:
+                # Rewrite Pad(reflect) → Slice+Concat to avoid CPU fallbacks.
+                if IS_APPLE_SILICON:
+                    from modules.onnx_optimize import optimize_for_coreml
+                    model_path = optimize_for_coreml(model_path)
+
+                update_status(f"Loading face swapper model from: {model_path}", NAME)
                 providers_config = []
                 for p in modules.globals.execution_providers:
                     if p == "CoreMLExecutionProvider" and IS_APPLE_SILICON:
@@ -344,6 +343,13 @@ def get_face_swapper() -> Any:
                 ):
                     _init_cuda_graph_session(model_path, FACE_SWAPPER)
                 update_status("Face swapper model loaded successfully.", NAME)
+            except DecodeError:
+                update_status(
+                    f"Invalid ONNX model: {model_path}. Download a fresh copy and replace it.",
+                    NAME,
+                )
+                FACE_SWAPPER = None
+                return None
             except Exception as e:
                 update_status(f"Error loading face swapper model: {e}", NAME)
                 FACE_SWAPPER = None
