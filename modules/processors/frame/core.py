@@ -256,6 +256,16 @@ def process_video_in_memory(source_path: str, target_path: str, fps: float, fps_
     return False
 
 
+def release_cuda_cache() -> None:
+    if 'CUDAExecutionProvider' not in modules.globals.execution_providers:
+        return
+    try:
+        import torch
+    except ImportError:
+        return
+    torch.cuda.empty_cache()
+
+
 def _run_pipe_pipeline(
     target_path: str,
     temp_output_path: str,
@@ -382,6 +392,9 @@ def _run_pipe_pipeline(
 
                 writer.stdin.write(frame.tobytes())
                 processed_count += 1
+                # Return unused PyTorch blocks to the driver for ONNX Runtime.
+                if processed_count % 50 == 0:
+                    release_cuda_cache()
                 progress.update(1)
 
             detect_executor.shutdown(wait=True)

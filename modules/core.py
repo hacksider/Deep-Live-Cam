@@ -26,7 +26,9 @@ except ImportError:
 import modules.globals
 import modules.metadata
 import modules.ui as ui
-from modules.processors.frame.core import get_frame_processors_modules, process_video_in_memory
+from modules.processors.frame.core import (
+    get_frame_processors_modules, process_video_in_memory, release_cuda_cache,
+)
 from modules.utilities import has_image_extension, is_image, is_video, detect_fps, get_processing_fps_ratio, create_video, extract_frames, get_temp_frame_paths, finalize_output, create_temp, clean_temp, normalize_output_path
 
 if HAS_TORCH and 'ROCMExecutionProvider' in modules.globals.execution_providers:
@@ -195,8 +197,7 @@ def limit_resources() -> None:
 
 
 def release_resources() -> None:
-    if 'CUDAExecutionProvider' in modules.globals.execution_providers and HAS_TORCH:
-        torch.cuda.empty_cache()
+    release_cuda_cache()
 
 
 def pre_check() -> bool:
