@@ -284,12 +284,15 @@ def get_face_swapper() -> Any:
 
     with THREAD_LOCK:
         if FACE_SWAPPER is None:
-            # Prefer FP16 on GPUs with Tensor Cores (Turing+) — half the
-            # memory bandwidth, faster inference.  Fall back to FP32 for
-            # older GPUs (e.g. GTX 16xx) where FP16 can produce NaN.
+            # Prefer FP16 on GPUs with fast FP16 (NVIDIA Tensor Cores, AMD RDNA,
+            # Intel Xe) — half the memory bandwidth, faster inference.
+            # Fall back to FP32 for older GPUs (e.g. GTX 16xx) where FP16 can
+            # produce NaN.
             fp32_path = os.path.join(models_dir, "inswapper_128.onnx")
             fp16_path = os.path.join(models_dir, "inswapper_128_fp16.onnx")
-            use_fp16 = _HAS_TORCH_CUDA and os.path.exists(fp16_path)
+            has_dml = "DmlExecutionProvider" in modules.globals.execution_providers
+            has_rocm = "ROCMExecutionProvider" in modules.globals.execution_providers
+            use_fp16 = (_HAS_TORCH_CUDA or has_dml or has_rocm) and os.path.exists(fp16_path)
             if use_fp16:
                 model_path = fp16_path
             elif os.path.exists(fp32_path):
@@ -312,7 +315,10 @@ def get_face_swapper() -> Any:
             try:
                 providers_config = []
                 for p in modules.globals.execution_providers:
-                    if p == "CoreMLExecutionProvider" and IS_APPLE_SILICON:
+                    if isinstance(p, tuple):
+                        # Already configured – pass through
+                        providers_config.append(p)
+                    elif p == "CoreMLExecutionProvider" and IS_APPLE_SILICON:
                         # Enhanced CoreML configuration for M1-M5
                         providers_config.append((
                             "CoreMLExecutionProvider",
@@ -330,6 +336,18 @@ def get_face_swapper() -> Any:
                         providers_config.append(p)
                     elif p == "OpenVINOExecutionProvider":
                         providers_config.append(OPENVINO_PROVIDER_CONFIG)
+                    elif p == "DmlExecutionProvider":
+                        # DirectML: static graph for fixed-shape models like
+                        # inswapper avoids recompilation overhead.  Also
+                        # enable operator fallback so unsupported ops run on
+                        # CPU instead of crashing the inference.
+                        providers_config.append((
+                            "DmlExecutionProvider",
+                            {
+                                "enable_dynamic_graph": "0",
+                                "operator_fallback": "1",
+                            },
+                        ))
                     else:
                         providers_config.append(p)
                 FACE_SWAPPER = insightface.model_zoo.get_model(
