@@ -59,6 +59,15 @@ def build_provider_config(providers=None):
             # DirectML: static graph for fixed-shape models avoids
             # recompilation overhead.  operator_fallback lets unsupported
             # ops run on CPU instead of crashing the inference.
+            # DirectML runtime guidance (#1982): the current DirectML
+            # runtime is preferable to the documented 1.24.4 — update
+            # to the latest onnxruntime-directml release for AMD
+            # integrated GPUs.  Profiling steps: pass
+            # {"enable_perf_profiling": "1"} (or use
+            # SessionOptions.enable_perf_profiling = 1) to dump
+            # per-operator timings/counters, and use operator
+            # fallback (operator_fallback: "1") so unsupported ops
+            # fall back to CPU instead of failing the run.
             config.append((
                 "DmlExecutionProvider",
                 {
