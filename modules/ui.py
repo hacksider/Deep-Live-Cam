@@ -1218,6 +1218,7 @@ class _CaptureWorker(QThread):
         while not self._stop.is_set():
             ret, frame = self._cap.read()
             if not ret:
+                print("[webcam] Failed to read a frame, stopping preview", flush=True)
                 self._stop.set()
                 break
             try:

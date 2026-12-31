@@ -111,7 +111,11 @@ class VideoCapturer:
                 ]
                 self.cap = _open_windows_camera(self.device_index, open_params)
             elif platform.system() == "Linux":
-                self.cap = cv2.VideoCapture(f"/dev/video{self.device_index}")
+                path = f"/dev/video{self.device_index}"
+                self.cap = cv2.VideoCapture(path, cv2.CAP_V4L2)
+                if not self.cap.isOpened():
+                    self.cap.release()
+                    self.cap = cv2.VideoCapture(path)
             else:
                 self.cap = cv2.VideoCapture(self.device_index)
 
