@@ -251,7 +251,9 @@ def pre_check() -> bool:
     from modules.model_downloader import ensure_any
 
     variants = ["inswapper_128.onnx", "inswapper_128_fp16.onnx"]
-    if _HAS_TORCH_CUDA:
+    has_dml = "DmlExecutionProvider" in modules.globals.execution_providers
+    has_rocm = "ROCMExecutionProvider" in modules.globals.execution_providers
+    if _HAS_TORCH_CUDA or has_dml or has_rocm:
         variants.reverse()
     if ensure_any(variants) is None:
         update_status(
@@ -279,76 +281,131 @@ def pre_start() -> bool:
     return True
 
 
+def _build_swapper_providers_config() -> list:
+    """Build the provider list for the swap model from the global providers."""
+    providers_config = []
+    for p in modules.globals.execution_providers:
+        if isinstance(p, tuple):
+            # Already configured – pass through
+            providers_config.append(p)
+        elif p == "CoreMLExecutionProvider" and IS_APPLE_SILICON:
+            # Enhanced CoreML configuration for M1-M5
+            providers_config.append((
+                "CoreMLExecutionProvider",
+                {
+                    "ModelFormat": "MLProgram",
+                    "MLComputeUnits": "ALL",  # Use Neural Engine + GPU + CPU
+                    "SpecializationStrategy": "FastPrediction",
+                    "AllowLowPrecisionAccumulationOnGPU": 1,
+                    "EnableOnSubgraphs": 1,
+                }
+            ))
+        elif p == "CUDAExecutionProvider":
+            # Use bare provider — ONNX Runtime defaults are
+            # fastest on modern GPUs (Blackwell/sm_120).
+            providers_config.append(p)
+        elif p == "OpenVINOExecutionProvider":
+            providers_config.append(OPENVINO_PROVIDER_CONFIG)
+        elif p == "DmlExecutionProvider":
+            # DirectML: static graph for fixed-shape models like
+            # inswapper avoids recompilation overhead.  Also
+            # enable operator fallback so unsupported ops run on
+            # CPU instead of crashing the inference.
+            # Throughput / hardware-limit note (#1982): static graphs plus
+            # operator_fallback are the main synchronous throughput
+            # optimizations for DirectML; on entry-level AMD iGPUs live
+            # swapping is typically inference-bound, so further gains
+            # come from reducing detection size / cadence rather than
+            # model precision.  FP16 preserves alignment (no landmark
+            # shift) while halving model size; FP32 is slower but safer
+            # against NaN outputs.
+            providers_config.append((
+                "DmlExecutionProvider",
+                {
+                    "enable_dynamic_graph": "0",
+                    "operator_fallback": "1",
+                },
+            ))
+        else:
+            providers_config.append(p)
+    return providers_config
+
+
+def _load_swapper_model(model_path: str) -> Any:
+    """Load the swap model at ``model_path`` and init CUDA graph session if needed."""
+    providers_config = _build_swapper_providers_config()
+    swapper = insightface.model_zoo.get_model(model_path, providers=providers_config)
+    # Set up CUDA graph session for faster inference
+    if _HAS_TORCH_CUDA and any(
+        p == "CUDAExecutionProvider" or
+        (isinstance(p, tuple) and p[0] == "CUDAExecutionProvider")
+        for p in providers_config
+    ):
+        _init_cuda_graph_session(model_path, swapper)
+    return swapper
+
+
 def get_face_swapper() -> Any:
     global FACE_SWAPPER
 
     with THREAD_LOCK:
         if FACE_SWAPPER is None:
-            # Prefer FP16 on GPUs with Tensor Cores (Turing+) — half the
-            # memory bandwidth, faster inference.  Fall back to FP32 for
-            # older GPUs (e.g. GTX 16xx) where FP16 can produce NaN.
+            # Prefer FP16 on GPUs with fast FP16 (NVIDIA Tensor Cores, AMD RDNA,
+            # Intel Xe) — half the memory bandwidth, faster inference.
+            # Fall back to FP32 for older GPUs (e.g. GTX 16xx) where FP16 can
+            # produce NaN.
             fp32_path = os.path.join(models_dir, "inswapper_128.onnx")
             fp16_path = os.path.join(models_dir, "inswapper_128_fp16.onnx")
-            use_fp16 = _HAS_TORCH_CUDA and os.path.exists(fp16_path)
-            if use_fp16:
-                model_path = fp16_path
-            elif os.path.exists(fp32_path):
-                model_path = fp32_path
-            else:
+            has_dml = "DmlExecutionProvider" in modules.globals.execution_providers
+            has_rocm = "ROCMExecutionProvider" in modules.globals.execution_providers
+            # Precision selection (#1982): FP16 (~278 MB) halves the memory
+            # footprint vs FP32 (~554 MB) and is the faster option on
+            # DirectML/ROCm AMD integrated graphics, while preserving the same
+            # alignment/quality output.  If FP16 cannot be loaded on a given
+            # device the candidate loop below retries with FP32.
+            use_fp16 = (_HAS_TORCH_CUDA or has_dml or has_rocm) and os.path.exists(fp16_path)
+            # Candidate model paths in preference order: FP16 first on
+            # FP16-capable providers, then FP32. If the selected FP16
+            # model fails to load, retry with the FP32 model.
+            candidates: list = []
+            if use_fp16 and os.path.exists(fp16_path):
+                candidates.append(fp16_path)
+            if os.path.exists(fp32_path):
+                candidates.append(fp32_path)
+            if not candidates:
                 if not pre_check():
                     return None
-                model_path = fp16_path if os.path.exists(fp16_path) else fp32_path
-                if not os.path.exists(model_path):
+                if os.path.exists(fp16_path):
+                    candidates.append(fp16_path)
+                elif os.path.exists(fp32_path):
+                    candidates.append(fp32_path)
+                else:
                     update_status(f"No inswapper model found in {models_dir}.", NAME)
                     return None
-            # On Apple Silicon, rewrite Pad(reflect) → Slice+Concat so
-            # CoreML can run the entire model in a single partition on
-            # the Neural Engine instead of bouncing between CPU and ANE.
-            if IS_APPLE_SILICON:
-                from modules.onnx_optimize import optimize_for_coreml
-                model_path = optimize_for_coreml(model_path)
-
-            update_status(f"Loading face swapper model from: {model_path}", NAME)
-            try:
-                providers_config = []
-                for p in modules.globals.execution_providers:
-                    if p == "CoreMLExecutionProvider" and IS_APPLE_SILICON:
-                        # Enhanced CoreML configuration for M1-M5
-                        providers_config.append((
-                            "CoreMLExecutionProvider",
-                            {
-                                "ModelFormat": "MLProgram",
-                                "MLComputeUnits": "ALL",  # Use Neural Engine + GPU + CPU
-                                "SpecializationStrategy": "FastPrediction",
-                                "AllowLowPrecisionAccumulationOnGPU": 1,
-                                "EnableOnSubgraphs": 1,
-                            }
-                        ))
-                    elif p == "CUDAExecutionProvider":
-                        # Use bare provider — ONNX Runtime defaults are
-                        # fastest on modern GPUs (Blackwell/sm_120).
-                        providers_config.append(p)
-                    elif p == "OpenVINOExecutionProvider":
-                        providers_config.append(OPENVINO_PROVIDER_CONFIG)
-                    else:
-                        providers_config.append(p)
-                FACE_SWAPPER = insightface.model_zoo.get_model(
-                    model_path,
-                    providers=providers_config,
-                )
-                # Set up CUDA graph session for faster inference
-                if _HAS_TORCH_CUDA and any(
-                    p == "CUDAExecutionProvider" or
-                    (isinstance(p, tuple) and p[0] == "CUDAExecutionProvider")
-                    for p in providers_config
-                ):
-                    _init_cuda_graph_session(model_path, FACE_SWAPPER)
+            # Try loading each candidate model in preference order.
+            last_error: Optional[Exception] = None
+            for model_path in candidates:
+                # On Apple Silicon, rewrite Pad(reflect) → Slice+Concat so
+                # CoreML can run the entire model in a single partition on
+                # the Neural Engine instead of bouncing between CPU and ANE.
+                path_to_load = model_path
+                if IS_APPLE_SILICON:
+                    from modules.onnx_optimize import optimize_for_coreml
+                    path_to_load = optimize_for_coreml(model_path)
+                update_status(f"Loading face swapper model from: {path_to_load}", NAME)
+                try:
+                    swapper = _load_swapper_model(path_to_load)
+                except Exception as e:
+                    last_error = e
+                    update_status(f"Error loading face swapper model from {path_to_load}: {e}", NAME)
+                    continue
+                FACE_SWAPPER = swapper
                 update_status("Face swapper model loaded successfully.", NAME)
-            except Exception as e:
-                update_status(f"Error loading face swapper model: {e}", NAME)
-                FACE_SWAPPER = None
-                return None
-    return FACE_SWAPPER
+                return swapper
+            if last_error is not None:
+                update_status(f"Error loading face swapper model: {last_error}", NAME)
+            return None
+        return FACE_SWAPPER
 
 
 _HAS_TORCH_CUDA = False
