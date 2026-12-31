@@ -308,7 +308,7 @@ def get_unique_faces_from_target_image() -> Any:
         return None
     
     
-def get_unique_faces_from_target_video() -> Any:
+def get_unique_faces_from_target_video() -> bool:
     try:
         modules.globals.source_target_map = []
         frame_face_embeddings = []
@@ -318,7 +318,9 @@ def get_unique_faces_from_target_video() -> Any:
         clean_temp(modules.globals.target_path)
         create_temp(modules.globals.target_path)
         print('Extracting frames...')
-        extract_frames(modules.globals.target_path)
+        if not extract_frames(modules.globals.target_path):
+            clean_temp(modules.globals.target_path)
+            return False
 
         temp_frame_paths = get_temp_frame_paths(modules.globals.target_path)
 
@@ -356,7 +358,8 @@ def get_unique_faces_from_target_video() -> Any:
         # dump_faces(centroids, frame_face_embeddings)
         default_target_face()
     except ValueError:
-        return None
+        pass
+    return True
     
 
 def default_target_face():

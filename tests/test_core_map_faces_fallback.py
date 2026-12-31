@@ -126,16 +126,26 @@ class MapFacesFallbackTests(unittest.TestCase):
         self.assertLess(step_indices["create_video"], step_indices["finalize_output"])
 
     def test_failed_extraction_does_not_create_a_video(self):
-        calls = []
-        with _patched_core_import_stubs(calls, pipe_result=False, extracted=False) as core:
-            _configure_video_run(core, map_faces=True)
+        pipe_attempt = [("create_temp", "target.mp4"), ("pipe",)]
+        for map_faces, before in ((True, []), (False, pipe_attempt)):
+            with self.subTest(map_faces=map_faces):
+                calls = []
+                with _patched_core_import_stubs(calls, pipe_result=False, extracted=False) as core:
+                    _configure_video_run(core, map_faces=map_faces)
 
-            with patch.object(core, "update_status") as update_status:
-                core.start()
+                    with patch.object(core, "update_status") as update_status:
+                        core.start()
 
-        steps = [call[0] for call in calls]
-        self.assertEqual(steps[steps.index("extract_frames"):], ["extract_frames", "clean_temp"])
-        self.assertIn("Extracting frames failed", update_status.call_args.args[0])
+                self.assertEqual(
+                    calls,
+                    before
+                    + [
+                        ("create_temp", "target.mp4"),
+                        ("extract_frames", "target.mp4"),
+                        ("clean_temp", "target.mp4"),
+                    ],
+                )
+                self.assertIn("Extracting frames failed", update_status.call_args.args[0])
 
     def test_non_map_faces_pipe_success_does_not_extract_frames(self):
         calls = []

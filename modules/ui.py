@@ -1048,7 +1048,9 @@ class MainWindow(QMainWindow):
                 get_unique_faces_from_target_image()
             elif is_video(modules.globals.target_path):
                 update_status("Getting unique faces")
-                get_unique_faces_from_target_video()
+                if not get_unique_faces_from_target_video():
+                    update_status("Extracting frames failed. See the console for the FFmpeg error.")
+                    return
             if modules.globals.source_target_map:
                 _open_mapper_dialog(self._start_cb, modules.globals.source_target_map)
             else:
