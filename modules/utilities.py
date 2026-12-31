@@ -170,25 +170,30 @@ def get_start_times(target_path: str):
 
 
 @lru_cache(maxsize=1)
+def _probe_ffmpeg_passthrough_args() -> Tuple[str, str]:
+    # lru_cache does not keep exceptions, so a failed probe is tried again
+    output = subprocess.check_output(
+        ["ffmpeg", "-hide_banner", "-h", "full"],
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if "-fps_mode" in output:
+        return ("-fps_mode", "passthrough")
+    return ("-vsync", "0")
+
+
 def get_ffmpeg_passthrough_args() -> Tuple[str, str]:
     """Return the FFmpeg option pair that disables frame duplication/dropping.
 
     FFmpeg 9.0 removed -vsync in favor of -fps_mode, while FFmpeg < 5.1 only
-    supports -vsync. Probe the installed binary once and fall back to the
-    newer option if FFmpeg cannot be run.
+    supports -vsync. The first successful probe is reused; if FFmpeg cannot
+    be run, fall back to the newer option and probe again next time.
     """
     try:
-        output = subprocess.check_output(
-            ["ffmpeg", "-hide_banner", "-h", "full"],
-            stderr=subprocess.STDOUT,
-            encoding="utf-8",
-            errors="replace",
-        )
+        return _probe_ffmpeg_passthrough_args()
     except (OSError, subprocess.SubprocessError):
         return ("-fps_mode", "passthrough")
-    if "-fps_mode" in output:
-        return ("-fps_mode", "passthrough")
-    return ("-vsync", "0")
 
 
 def extract_frames(target_path: str, fps_str: str = None) -> None:

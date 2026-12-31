@@ -419,16 +419,18 @@ class ExtractFramesTests(unittest.TestCase):
 
         check.assert_called_once()
 
-    def test_passthrough_args_falls_back_to_fps_mode_and_caches(self) -> None:
+    def test_passthrough_args_retries_after_a_failed_probe(self) -> None:
         utilities = _load_utilities_module()
 
         with mock.patch.object(
-            utilities.subprocess, "check_output", side_effect=FileNotFoundError("ffmpeg")
+            utilities.subprocess, "check_output",
+            side_effect=[FileNotFoundError("ffmpeg"), "-vsync  video sync method\n"],
         ) as check:
             self.assertEqual(utilities.get_ffmpeg_passthrough_args(), ("-fps_mode", "passthrough"))
-            self.assertEqual(utilities.get_ffmpeg_passthrough_args(), ("-fps_mode", "passthrough"))
+            self.assertEqual(utilities.get_ffmpeg_passthrough_args(), ("-vsync", "0"))
+            self.assertEqual(utilities.get_ffmpeg_passthrough_args(), ("-vsync", "0"))
 
-        check.assert_called_once()
+        self.assertEqual(check.call_count, 2)
 
     def test_pipe_pipeline_uses_fps_mode_on_new_ffmpeg(self) -> None:
         utilities = _load_utilities_module()
