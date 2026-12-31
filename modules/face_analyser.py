@@ -73,7 +73,7 @@ def _optimize_det_model(fa: Any, providers, det_size: tuple) -> None:
     """Replace the detection model's ONNX session with a CoreML-optimized one.
 
     Folds dynamic Shape→Gather chains into constants (the input size is
-    fixed at det_size), eliminating CPU↔ANE partition boundaries in the
+    fixed at det_size), eliminating CoreML partition boundaries in the
     RetinaFace FPN upsampling path.  21ms → 4ms on M3 Max.
     """
     from modules.onnx_optimize import optimize_for_coreml, IS_APPLE_SILICON
@@ -97,10 +97,10 @@ def _optimize_det_model(fa: Any, providers, det_size: tuple) -> None:
         onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL
     )
 
-    # Route detection to GPU shader cores (CPUAndGPU) instead of ANE.
-    # This lets detection run concurrently with the swap model on the
-    # ANE, overlapping the two inference calls.  Detection is fast
-    # enough on GPU (~4ms) and this frees ANE for the heavier swap.
+    # Run detection on CPU + GPU, not the Neural Engine.  During video
+    # export the swap model can use the ANE, so the two overlap better; in
+    # live mode the swap model is on CPU + GPU too (_coreml_compute_units
+    # in face_swapper.py) and detection is short enough (~4ms) to share it.
     det_providers = []
     for p in providers:
         name = p[0] if isinstance(p, tuple) else p

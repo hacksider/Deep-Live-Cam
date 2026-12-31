@@ -332,10 +332,10 @@ def _run_pipe_pipeline(
                 'mode': 'in-memory',
             })
 
-            # Pipelined detection: while processing frame N (swap on
-            # ANE), start detecting the face in the next frame
-            # (detection on GPU).  They use different hardware units
-            # so the work overlaps.
+            # Pipelined detection: while frame N is being swapped, detect
+            # its face on another thread and use the result for frame N+1.
+            # On Apple Silicon detection runs on CPU + GPU while the swap
+            # model may also use the Neural Engine, so the work overlaps.
             detect_executor = ThreadPoolExecutor(max_workers=1)
             pending_detect = None
             use_pipeline = not modules.globals.many_faces
