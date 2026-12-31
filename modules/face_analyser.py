@@ -294,12 +294,17 @@ def get_unique_faces_from_target_image() -> Any:
             return None
         i = 0
 
+        h, w = target_frame.shape[:2]
         for face in many_faces:
             x_min, y_min, x_max, y_max = face['bbox']
+            x1, y1 = min(w, max(0, int(x_min))), min(h, max(0, int(y_min)))
+            x2, y2 = min(w, max(0, int(x_max))), min(h, max(0, int(y_max)))
+            if x1 >= x2 or y1 >= y2:
+                continue
             modules.globals.source_target_map.append({
                 'id' : i, 
                 'target' : {
-                            'cv2' : target_frame[int(y_min):int(y_max), int(x_min):int(x_max)],
+                            'cv2' : target_frame[y1:y2, x1:x2],
                             'face' : face
                             }
                 })
