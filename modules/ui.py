@@ -418,6 +418,24 @@ def get_available_cameras() -> Tuple[List[CameraIndex], List[str]]:
         return get_windows_cameras()
 
     if platform.system() == "Darwin":
+        try:
+            from cv2_enumerate_cameras import enumerate_cameras
+
+            cameras = enumerate_cameras(cv2.CAP_AVFOUNDATION)
+        except Exception as exc:
+            print(f"Could not list cameras by name: {exc}")
+            cameras = []
+        if cameras:
+            names: List[str] = []
+            for camera in cameras:
+                # Refreshing restores the selection by label, so labels must be unique.
+                base = label = camera.name or f"Camera {camera.index}"
+                count = 2
+                while label in names:
+                    label = f"{base} ({count})"
+                    count += 1
+                names.append(label)
+            return [c.index for c in cameras], names
         return [0, 1], ["Camera 0", "Camera 1"]
 
     # Linux probe
