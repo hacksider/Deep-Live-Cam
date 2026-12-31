@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 
 @contextmanager
-def _patched_core_import_stubs(calls, pipe_result=False):
+def _patched_core_import_stubs(calls, pipe_result=False, extracted=True):
     class Processor:
         NAME = "test_processor"
 
@@ -63,7 +63,8 @@ def _patched_core_import_stubs(calls, pipe_result=False):
             or True,
             extract_frames=lambda target_path, fps_str=None: calls.append(
                 ("extract_frames", target_path)
-            ),
+            )
+            or extracted,
             get_temp_frame_paths=lambda target_path: [f"{target_path}/0001.png"],
             restore_audio=lambda *_args, **_kwargs: calls.append(("restore_audio",)),
             finalize_output=lambda target_path, output_path: calls.append(
@@ -123,6 +124,28 @@ class MapFacesFallbackTests(unittest.TestCase):
         self.assertLess(step_indices["extract_frames"], step_indices["process_video"])
         self.assertLess(step_indices["process_video"], step_indices["create_video"])
         self.assertLess(step_indices["create_video"], step_indices["finalize_output"])
+
+    def test_failed_extraction_does_not_create_a_video(self):
+        pipe_attempt = [("create_temp", "target.mp4"), ("pipe",)]
+        for map_faces, before in ((True, []), (False, pipe_attempt)):
+            with self.subTest(map_faces=map_faces):
+                calls = []
+                with _patched_core_import_stubs(calls, pipe_result=False, extracted=False) as core:
+                    _configure_video_run(core, map_faces=map_faces)
+
+                    with patch.object(core, "update_status") as update_status:
+                        core.start()
+
+                self.assertEqual(
+                    calls,
+                    before
+                    + [
+                        ("create_temp", "target.mp4"),
+                        ("extract_frames", "target.mp4"),
+                        ("clean_temp", "target.mp4"),
+                    ],
+                )
+                self.assertIn("Extracting frames failed", update_status.call_args.args[0])
 
     def test_non_map_faces_pipe_success_does_not_extract_frames(self):
         calls = []
