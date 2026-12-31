@@ -157,6 +157,47 @@ class ModelDownloaderTests(unittest.TestCase):
                     model_downloader.is_present("pack/member.onnx", tmp)
                 )
 
+    def test_ensure_any_skips_truncated_preferred_variant(self):
+        # Regression: the preferred variant can exist but be truncated
+        # while the alternate is valid. The returned path is what gets
+        # loaded, so it must be the valid alternate on both orders:
+        # CPU prefers FP32, CUDA prefers FP16.
+        model_downloader = _load_model_downloader()
+        sizes = {"inswapper_128.onnx": 100, "inswapper_128_fp16.onnx": 50}
+        cpu_order = ["inswapper_128.onnx", "inswapper_128_fp16.onnx"]
+        cuda_order = ["inswapper_128_fp16.onnx", "inswapper_128.onnx"]
+        with tempfile.TemporaryDirectory() as tmp:
+            def write(name, size):
+                with open(os.path.join(tmp, name), "wb") as handle:
+                    handle.write(b"x" * size)
+
+            with patch.dict(model_downloader.MODEL_SIZES, sizes, clear=True):
+                with patch.object(model_downloader, "MODELS_DIR", tmp):
+                    # CPU: truncated FP32 beside valid FP16.
+                    write("inswapper_128.onnx", 99)
+                    write("inswapper_128_fp16.onnx", 50)
+                    self.assertEqual(
+                        model_downloader.ensure_any(cpu_order),
+                        os.path.join(tmp, "inswapper_128_fp16.onnx"),
+                    )
+                    # CUDA: truncated FP16 beside valid FP32.
+                    write("inswapper_128.onnx", 100)
+                    write("inswapper_128_fp16.onnx", 49)
+                    self.assertEqual(
+                        model_downloader.ensure_any(cuda_order),
+                        os.path.join(tmp, "inswapper_128.onnx"),
+                    )
+                    # Preferred valid: it still wins on both orders.
+                    write("inswapper_128_fp16.onnx", 50)
+                    self.assertEqual(
+                        model_downloader.ensure_any(cpu_order),
+                        os.path.join(tmp, "inswapper_128.onnx"),
+                    )
+                    self.assertEqual(
+                        model_downloader.ensure_any(cuda_order),
+                        os.path.join(tmp, "inswapper_128_fp16.onnx"),
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

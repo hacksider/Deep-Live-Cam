@@ -237,6 +237,13 @@ models_dir = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(abs_dir))), "models"
 )
 
+def _inswapper_variants() -> list:
+    # Preferred first: FP16 on CUDA (Tensor Cores), FP32 elsewhere.
+    if _HAS_TORCH_CUDA:
+        return ["inswapper_128_fp16.onnx", "inswapper_128.onnx"]
+    return ["inswapper_128.onnx", "inswapper_128_fp16.onnx"]
+
+
 def pre_check() -> bool:
     # Use models_dir instead of abs_dir to save to the correct location
     download_directory_path = models_dir
@@ -250,10 +257,7 @@ def pre_check() -> bool:
 
     from modules.model_downloader import ensure_any
 
-    variants = ["inswapper_128.onnx", "inswapper_128_fp16.onnx"]
-    if _HAS_TORCH_CUDA:
-        variants.reverse()
-    if ensure_any(variants) is None:
+    if ensure_any(_inswapper_variants()) is None:
         update_status(
             "Could not obtain the inswapper model. Place inswapper_128.onnx in "
             "the models folder manually or check your internet connection.",
@@ -264,12 +268,9 @@ def pre_check() -> bool:
 
 
 def pre_start() -> bool:
-    # Check for either model variant
-    fp16_path = os.path.join(models_dir, "inswapper_128_fp16.onnx")
-    fp32_path = os.path.join(models_dir, "inswapper_128.onnx")
-    if not os.path.exists(fp16_path) and not os.path.exists(fp32_path):
-        update_status(f"Model not found in {models_dir}. Please download inswapper_128.onnx.", NAME)
-        return False
+    # A truncated variant still exists on disk, so existence alone is
+    # not enough; get_face_swapper() validates each variant through
+    # ensure_any() and downloads again when none is usable.
 
     # Try to get the face swapper to ensure it loads correctly
     if get_face_swapper() is None:
@@ -287,20 +288,21 @@ def get_face_swapper() -> Any:
             # Prefer FP16 on GPUs with Tensor Cores (Turing+) — half the
             # memory bandwidth, faster inference.  Fall back to FP32 for
             # older GPUs (e.g. GTX 16xx) where FP16 can produce NaN.
-            fp32_path = os.path.join(models_dir, "inswapper_128.onnx")
-            fp16_path = os.path.join(models_dir, "inswapper_128_fp16.onnx")
-            use_fp16 = _HAS_TORCH_CUDA and os.path.exists(fp16_path)
-            if use_fp16:
-                model_path = fp16_path
-            elif os.path.exists(fp32_path):
-                model_path = fp32_path
-            else:
-                if not pre_check():
-                    return None
-                model_path = fp16_path if os.path.exists(fp16_path) else fp32_path
-                if not os.path.exists(model_path):
-                    update_status(f"No inswapper model found in {models_dir}.", NAME)
-                    return None
+            # Carry the validated path through to loading: a truncated
+            # preferred variant must not win over a valid alternate
+            # just because the file exists. ensure_any() skips
+            # truncated variants and downloads only when none is usable.
+            from modules.model_downloader import ensure_any
+
+            model_path = ensure_any(_inswapper_variants())
+            if model_path is None:
+                update_status(
+                    "Could not obtain the inswapper model. Place "
+                    "inswapper_128.onnx in the models folder manually "
+                    "or check your internet connection.",
+                    NAME,
+                )
+                return None
             # On Apple Silicon, rewrite Pad(reflect) → Slice+Concat so
             # CoreML can run the entire model in a single partition on
             # the Neural Engine instead of bouncing between CPU and ANE.

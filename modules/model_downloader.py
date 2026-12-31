@@ -163,10 +163,25 @@ def ensure_model(
     return None
 
 
-def ensure_any(names: List[str]) -> Optional[str]:
+def first_present(
+    names: List[str], dest_dir: Optional[str] = None
+) -> Optional[str]:
+    """Path of the first variant that is actually present, else None.
+
+    A truncated preferred variant is skipped, so callers that load the
+    returned path never pick it over a valid alternate that merely
+    exists on disk.
+    """
     for name in names:
-        if is_present(name):
-            return local_path(name)
+        if is_present(name, dest_dir):
+            return local_path(name, dest_dir)
+    return None
+
+
+def ensure_any(names: List[str]) -> Optional[str]:
+    present = first_present(names)
+    if present is not None:
+        return present
     for name in names:
         path = ensure_model(name)
         if path is not None:
