@@ -1378,23 +1378,9 @@ def create_lower_mouth_mask(
         return mask, mouth_cutout, mouth_box, lower_lip_polygon
 
     try: # Wrap main logic in try-except
-        # Outer mouth/lip landmarks (52-63) — the lip outline only. In this
-        # repo's insightface 2d106 convention these 12 points, taken in index
-        # order, form a SIMPLE (non-self-intersecting) closed polygon that
-        # cv2.fillPoly fills as one solid region directly over the mouth.
-        # This is the last shipped, known-good landmark set; range(52,72)
-        # (the regression) added the inner-lip points and made the path
-        # self-intersect, and the ancient [65,66,62,...,0,8,7...] indices
-        # belong to a different/older landmark convention (they land on the
-        # inner lip + random jaw points, so the mask never covers the mouth).
-        lower_lip_order = list(range(52, 64))
-
-        # All indices must be valid for the loaded landmark set
-        if max(lower_lip_order) >= landmarks.shape[0]:
-            # print(f"Warning: Landmark index out of bounds for shape {landmarks.shape[0]}.")
-            return mask, mouth_cutout, mouth_box, lower_lip_polygon
-
-        lower_lip_landmarks = landmarks[lower_lip_order].astype(np.float32)
+        # The 106-point model interleaves inner and outer lip points.
+        # Use their convex hull to trace the outside without crossing the mouth.
+        lower_lip_landmarks = landmarks[52:72].astype(np.float32)
 
         # Filter out potential NaN or Inf values in landmarks
         if not np.all(np.isfinite(lower_lip_landmarks)):
@@ -1431,7 +1417,7 @@ def create_lower_mouth_mask(
             # print("Warning: Non-finite values detected after expanding landmarks.")
             return mask, mouth_cutout, mouth_box, lower_lip_polygon
 
-        expanded_landmarks = expanded_landmarks.astype(np.int32)
+        expanded_landmarks = cv2.convexHull(expanded_landmarks.astype(np.int32)).reshape(-1, 2)
 
         min_x, min_y = np.min(expanded_landmarks, axis=0)
         max_x, max_y = np.max(expanded_landmarks, axis=0)
