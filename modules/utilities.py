@@ -175,7 +175,7 @@ def extract_frames(target_path: str, fps_str: str = None) -> None:
     so the "%04d.png" sequence encoded later at that same rate keeps the
     original duration and stays in sync with the audio.
     """
-    temp_directory_path = get_temp_directory_path(target_path)
+    temp_directory_path = get_temp_directory_path(target_path).replace("%", "%%")
     target_fps = fps_str if fps_str else get_processing_fps_ratio(target_path)
     # A previous run (e.g. with keep_frames on) can leave more numbered PNGs
     # than this extraction writes; they would be picked up and encoded too.
@@ -199,7 +199,7 @@ def extract_frames(target_path: str, fps_str: str = None) -> None:
 def create_video(target_path: str, fps: float = 30.0, fps_str: str = None) -> bool:
     """Create video with hardware-accelerated encoding and optimized settings."""
     temp_output_path = get_temp_output_path(target_path)
-    temp_directory_path = get_temp_directory_path(target_path)
+    temp_directory_path = get_temp_directory_path(target_path).replace("%", "%%")
     
     # Determine optimal encoder based on available hardware
     encoder = modules.globals.video_encoder
