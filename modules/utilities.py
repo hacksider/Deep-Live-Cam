@@ -120,7 +120,7 @@ def get_video_duration(target_path: str) -> float:
             return ""
 
     try:
-        seconds = float(probe("-show_entries", "stream=duration", "-of", "csv=p=0"))
+        seconds = float(probe("-show_entries", "stream=duration", "-of", "default=noprint_wrappers=1:nokey=1"))
         if seconds > 0:
             return seconds
     except ValueError:
@@ -157,7 +157,7 @@ def get_start_times(target_path: str):
     source video's start relative to the same reference.
     """
     def probe(*args: str) -> float:
-        command = ["ffprobe", "-v", "error", *args, "-of", "csv=p=0", target_path]
+        command = ["ffprobe", "-v", "error", *args, "-of", "default=noprint_wrappers=1:nokey=1", target_path]
         try:
             return float(subprocess.check_output(command, encoding="utf-8").strip())
         except (subprocess.CalledProcessError, OSError, UnicodeDecodeError, ValueError):
