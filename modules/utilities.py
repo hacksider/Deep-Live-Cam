@@ -1,7 +1,7 @@
-import glob
 import mimetypes
 import os
 import shutil
+import stat
 import subprocess
 import urllib
 from pathlib import Path
@@ -168,22 +168,33 @@ def get_start_times(target_path: str):
     return timeline, video
 
 
-def extract_frames(target_path: str, fps_str: str = None) -> None:
+def extract_frames(target_path: str, fps_str: str = None) -> bool:
     """Extract frames as a constant-frame-rate image sequence.
 
     The fps filter resamples variable-frame-rate sources to a constant rate,
     so the "%04d.png" sequence encoded later at that same rate keeps the
     original duration and stays in sync with the audio.
+
+    Returns False without touching the folder if an entry that is not a
+    regular file (a directory or a symbolic link) uses a frame's name:
+    FFmpeg would fail on it, write through it or read it as an extra frame.
     """
     temp_directory_path = get_temp_directory_path(target_path)
     target_fps = fps_str if fps_str else get_processing_fps_ratio(target_path)
+    blocked = get_frame_name_collisions(target_path)
+    if blocked:
+        names = ", ".join(sorted(os.path.basename(path) for path in blocked))
+        print(f"Cannot extract frames into {temp_directory_path}: {names} "
+              "has the name of a frame but is not a regular file. "
+              "Move or rename it, then try again.")
+        return False
     # A previous run (e.g. with keep_frames on) can leave more numbered PNGs
     # than this extraction writes; they would be picked up and encoded too.
     # get_temp_frame_paths only returns the generated sequence, so other
     # files in the folder are never removed.
     for stale_frame in get_temp_frame_paths(target_path):
         os.remove(stale_frame)
-    run_ffmpeg(
+    return run_ffmpeg(
         [
             "-i", target_path,
             "-vf", f"fps={target_fps},format=rgb24",
@@ -416,8 +427,8 @@ def is_generated_frame(path: str) -> bool:
     without extra padding (10000.png). Other PNGs that happen to sit in the
     temp folder, e.g. notes.png, 0000.png or 00001.png, are not frames. Only
     ASCII digits count (str.isdigit also accepts e.g. "²", which int()
-    rejects). The extension may be in any case; get_temp_frame_paths decides
-    whether an uppercase one really is a frame.
+    rejects). This only checks the name; the extension may be in any case.
+    get_temp_frame_paths decides which entries really are frames.
     """
     stem, ext = os.path.splitext(os.path.basename(path))
     if ext.lower() != ".png" or not (stem.isascii() and stem.isdigit()):
@@ -426,31 +437,66 @@ def is_generated_frame(path: str) -> bool:
     return number >= 1 and stem == f"{number:04d}"
 
 
+def _frame_named_entries(target_path: str) -> List[Any]:
+    """(entry path, frame path FFmpeg uses for it) for entries named like a frame.
+
+    Lists every entry rather than globbing "*.png", whose case sensitivity
+    depends on the platform (on macOS it would miss "0002.PNG"). For
+    "0002.PNG" the frame path is ".../0002.png": on a case-insensitive file
+    system both names reach the same entry.
+    """
+    temp_directory_path = get_temp_directory_path(target_path)
+    try:
+        names = os.listdir(temp_directory_path)
+    except OSError:
+        return []
+    entries = []
+    for name in names:
+        if is_generated_frame(name):
+            path = os.path.join(temp_directory_path, name)
+            entries.append((path, os.path.splitext(path)[0] + ".png"))
+    return entries
+
+
 def get_temp_frame_paths(target_path: str) -> List[str]:
     """Paths of the extracted frames, i.e. the generated "%04d.png" sequence only.
 
-    Lists every entry rather than globbing "*.png", whose case sensitivity
-    depends on the platform (on macOS it would miss "0002.PNG"). A name with
-    an uppercase extension counts only when it is the same file as the
-    lowercase frame name, i.e. on a case-insensitive file system where
-    FFmpeg wrote the frame into that existing file; on a case-sensitive one
-    it is a separate file and not a frame.
+    Only regular files count; directories and symbolic links are never
+    frames (symbolic links are not followed). A name with an uppercase
+    extension counts only when it is the same file as the lowercase frame
+    name, i.e. on a case-insensitive file system where FFmpeg wrote the
+    frame into that existing file; on a case-sensitive one it is a separate
+    file and not a frame.
     """
-    temp_directory_path = get_temp_directory_path(target_path)
     frames = []
-    for path in glob.glob(os.path.join(glob.escape(temp_directory_path), "*")):
-        if not is_generated_frame(path):
+    for path, frame_path in _frame_named_entries(target_path):
+        try:
+            frame_stat = os.lstat(frame_path)
+            entry_stat = frame_stat if path == frame_path else os.lstat(path)
+        except OSError:
             continue
-        stem, ext = os.path.splitext(path)
-        if ext != ".png":
-            lowercase = stem + ".png"
-            try:
-                if not os.path.samefile(path, lowercase):
-                    continue
-            except OSError:
-                continue
+        if not stat.S_ISREG(frame_stat.st_mode):
+            continue
+        if (entry_stat.st_dev, entry_stat.st_ino) != (frame_stat.st_dev, frame_stat.st_ino):
+            continue
         frames.append(path)
     return frames
+
+
+def get_frame_name_collisions(target_path: str) -> List[str]:
+    """Entries at a frame path that are not regular files: directories and
+    symbolic links, dangling ones included. FFmpeg would fail on them, write
+    through them or read them as frames, and they are not ours to delete.
+    """
+    collisions = []
+    for path, frame_path in _frame_named_entries(target_path):
+        try:
+            frame_stat = os.lstat(frame_path)
+        except OSError:
+            continue  # case-sensitive file system: "0002.PNG" is not at the frame path
+        if not stat.S_ISREG(frame_stat.st_mode):
+            collisions.append(path)
+    return collisions
 
 
 def get_temp_directory_path(target_path: str) -> str:

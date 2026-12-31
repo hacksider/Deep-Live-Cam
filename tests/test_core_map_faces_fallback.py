@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 
 @contextmanager
-def _patched_core_import_stubs(calls, pipe_result=False):
+def _patched_core_import_stubs(calls, pipe_result=False, extracted=True):
     class Processor:
         NAME = "test_processor"
 
@@ -63,7 +63,8 @@ def _patched_core_import_stubs(calls, pipe_result=False):
             or True,
             extract_frames=lambda target_path, fps_str=None: calls.append(
                 ("extract_frames", target_path)
-            ),
+            )
+            or extracted,
             get_temp_frame_paths=lambda target_path: [f"{target_path}/0001.png"],
             restore_audio=lambda *_args, **_kwargs: calls.append(("restore_audio",)),
             finalize_output=lambda target_path, output_path: calls.append(
@@ -123,6 +124,19 @@ class MapFacesFallbackTests(unittest.TestCase):
         self.assertLess(step_indices["extract_frames"], step_indices["process_video"])
         self.assertLess(step_indices["process_video"], step_indices["create_video"])
         self.assertLess(step_indices["create_video"], step_indices["finalize_output"])
+
+    def test_failed_extraction_stops_before_processing(self):
+        calls = []
+        with _patched_core_import_stubs(calls, pipe_result=False, extracted=False) as core:
+            _configure_video_run(core, map_faces=True)
+
+            with patch.object(core, "update_status") as update_status:
+                core.start()
+
+        steps = [call[0] for call in calls]
+        # Frames left from an earlier run must not be processed or encoded.
+        self.assertEqual(steps[steps.index("extract_frames"):], ["extract_frames", "clean_temp"])
+        self.assertIn("Extracting frames failed", update_status.call_args.args[0])
 
     def test_non_map_faces_pipe_success_does_not_extract_frames(self):
         calls = []

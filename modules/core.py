@@ -288,7 +288,10 @@ def start() -> None:
         extraction_start = time.time()
         create_temp(modules.globals.target_path)
         update_status('Extracting frames...')
-        extract_frames(modules.globals.target_path, fps_str)
+        if not extract_frames(modules.globals.target_path, fps_str):
+            update_status('Extracting frames failed. See the console for the FFmpeg error.')
+            clean_temp(modules.globals.target_path)
+            return
         extraction_time = time.time() - extraction_start
 
         temp_frame_paths = get_temp_frame_paths(modules.globals.target_path)
