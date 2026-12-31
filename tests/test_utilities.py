@@ -24,6 +24,9 @@ def _load_utilities_module():
     fake_numpy.uint8 = int
     fake_numpy.fromfile = lambda *args, **kwargs: b""
 
+    fake_model_downloader = types.ModuleType("modules.model_downloader")
+    fake_model_downloader._ssl_context = lambda: None
+
     fake_tqdm = types.ModuleType("tqdm")
     fake_tqdm.tqdm = lambda iterable, *args, **kwargs: iterable
 
@@ -31,6 +34,7 @@ def _load_utilities_module():
         sys.modules,
         {
             "modules.globals": fake_globals,
+            "modules.model_downloader": fake_model_downloader,
             "cv2": fake_cv2,
             "numpy": fake_numpy,
             "tqdm": fake_tqdm,
@@ -306,11 +310,61 @@ class DurationAndRateTests(unittest.TestCase):
             self.assertEqual(utilities.get_start_times("demo.mkv"), (0.0, 0.0))
 
 
+def _run_pipe_reader_cmd(utilities):
+    fake_globals = types.ModuleType("modules.globals")
+    fake_globals.execution_threads = 0
+    fake_globals.execution_providers = []
+    fake_globals.many_faces = False
+
+    fake_cv2 = types.ModuleType("cv2")
+    fake_cv2.IMREAD_COLOR = 1
+    fake_cv2.imdecode = lambda *args, **kwargs: None
+    fake_cv2.imencode = lambda *args, **kwargs: (True, types.SimpleNamespace(tofile=lambda *_: None))
+
+    fake_face_analyser = types.ModuleType("modules.face_analyser")
+    fake_face_analyser.get_one_face = lambda *args, **kwargs: None
+
+    fake_numpy = types.ModuleType("numpy")
+    fake_numpy.uint8 = int
+    fake_numpy.ndarray = object
+
+    commands = []
+
+    def fake_popen(cmd, **kwargs):
+        commands.append(cmd)
+        raise OSError("stop")
+
+    with mock.patch.dict(
+        sys.modules,
+        {
+            "modules.globals": fake_globals,
+            "modules.face_analyser": fake_face_analyser,
+            "modules.utilities": utilities,
+            "cv2": fake_cv2,
+            "numpy": fake_numpy,
+        },
+        clear=False,
+    ):
+        sys.modules.pop("modules", None)
+        sys.modules.pop("modules.processors", None)
+        sys.modules.pop("modules.processors.frame", None)
+        sys.modules.pop("modules.processors.frame.core", None)
+        frame_core = importlib.import_module("modules.processors.frame.core")
+        with mock.patch.object(frame_core.subprocess, "Popen", side_effect=fake_popen):
+            frame_core._run_pipe_pipeline(
+                "demo.mp4", "temp.mp4", 25.0, "25/1", None, [], 2, 2, 12, 1, "libx264", []
+            )
+    return commands[0]
+
+
 class ExtractFramesTests(unittest.TestCase):
     def test_leftover_frames_are_removed_before_extracting(self) -> None:
         utilities = _load_utilities_module()
 
-        with mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
+        with mock.patch.object(
+            utilities.subprocess, "check_output", return_value="-fps_mode  set framerate mode\n"
+        ), \
+                mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
                 mock.patch.object(utilities, "get_temp_frame_paths",
                                   return_value=["tmp/0001.png", "tmp/0002.png"]), \
                 mock.patch.object(utilities.os, "remove") as remove, \
@@ -320,20 +374,27 @@ class ExtractFramesTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in remove.call_args_list], ["tmp/0001.png", "tmp/0002.png"])
         args = run.call_args[0][0]
         self.assertIn("fps=25/1,format=rgb24", args)
-        self.assertEqual(args[args.index("-vsync") + 1], "0")
+        self.assertEqual(args[args.index("-fps_mode") + 1], "passthrough")
+        self.assertNotIn("-vsync", args)
 
     def test_result_of_ffmpeg_is_returned(self) -> None:
         utilities = _load_utilities_module()
 
         for result in (True, False):
-            with mock.patch.object(utilities, "run_ffmpeg", return_value=result):
+            with mock.patch.object(
+                utilities, "get_ffmpeg_passthrough_args", return_value=("-fps_mode", "passthrough")
+            ), \
+                    mock.patch.object(utilities, "run_ffmpeg", return_value=result):
                 self.assertIs(utilities.extract_frames("demo.mp4", "25/1"), result)
 
     def test_only_the_generated_sequence_is_cleaned_up(self) -> None:
         utilities = _load_utilities_module()
         present = ["tmp/0001.png", "tmp/notes.png", "tmp/123.png", "tmp/0002.PNG", "tmp/12345.png"]
 
-        with mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
+        with mock.patch.object(
+            utilities.subprocess, "check_output", return_value="-fps_mode  set framerate mode\n"
+        ), \
+                mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
                 mock.patch.object(utilities, "get_temp_frame_paths", return_value=present), \
                 mock.patch.object(utilities.os, "remove") as remove, \
                 mock.patch.object(utilities, "run_ffmpeg"):
@@ -341,6 +402,67 @@ class ExtractFramesTests(unittest.TestCase):
 
         self.assertEqual([c.args[0] for c in remove.call_args_list],
                          ["tmp/0001.png", "tmp/0002.PNG", "tmp/12345.png"])
+
+    def test_extract_frames_uses_vsync_on_old_ffmpeg(self) -> None:
+        utilities = _load_utilities_module()
+
+        with mock.patch.object(
+            utilities.subprocess, "check_output", return_value="-vsync  video sync method\n"
+        ), \
+                mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
+                mock.patch.object(utilities, "get_temp_frame_paths", return_value=[]), \
+                mock.patch.object(utilities, "run_ffmpeg") as run:
+            utilities.extract_frames("demo.mp4", "25/1")
+
+        args = run.call_args[0][0]
+        self.assertEqual(args[args.index("-vsync") + 1], "0")
+        self.assertNotIn("-fps_mode", args)
+
+    def test_passthrough_args_caches_probe_result(self) -> None:
+        utilities = _load_utilities_module()
+
+        with mock.patch.object(
+            utilities.subprocess, "check_output", return_value="-fps_mode  set framerate mode\n"
+        ) as check:
+            self.assertEqual(utilities.get_ffmpeg_passthrough_args(), ("-fps_mode", "passthrough"))
+            self.assertEqual(utilities.get_ffmpeg_passthrough_args(), ("-fps_mode", "passthrough"))
+
+        check.assert_called_once()
+
+    def test_passthrough_args_retries_after_a_failed_probe(self) -> None:
+        utilities = _load_utilities_module()
+
+        with mock.patch.object(
+            utilities.subprocess, "check_output",
+            side_effect=[FileNotFoundError("ffmpeg"), "-vsync  video sync method\n"],
+        ) as check:
+            self.assertEqual(utilities.get_ffmpeg_passthrough_args(), ("-fps_mode", "passthrough"))
+            self.assertEqual(utilities.get_ffmpeg_passthrough_args(), ("-vsync", "0"))
+            self.assertEqual(utilities.get_ffmpeg_passthrough_args(), ("-vsync", "0"))
+
+        self.assertEqual(check.call_count, 2)
+
+    def test_pipe_pipeline_uses_fps_mode_on_new_ffmpeg(self) -> None:
+        utilities = _load_utilities_module()
+
+        with mock.patch.object(
+            utilities.subprocess, "check_output", return_value="-fps_mode  set framerate mode\n"
+        ):
+            reader_cmd = _run_pipe_reader_cmd(utilities)
+
+        self.assertEqual(reader_cmd[reader_cmd.index("-fps_mode") + 1], "passthrough")
+        self.assertNotIn("-vsync", reader_cmd)
+
+    def test_pipe_pipeline_uses_vsync_on_old_ffmpeg(self) -> None:
+        utilities = _load_utilities_module()
+
+        with mock.patch.object(
+            utilities.subprocess, "check_output", return_value="-vsync  video sync method\n"
+        ):
+            reader_cmd = _run_pipe_reader_cmd(utilities)
+
+        self.assertEqual(reader_cmd[reader_cmd.index("-vsync") + 1], "0")
+        self.assertNotIn("-fps_mode", reader_cmd)
 
 
 if __name__ == "__main__":
