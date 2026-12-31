@@ -8,10 +8,12 @@ import itertools
 import os
 import queue
 import sys
+import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -55,6 +57,32 @@ class _StubCapture:
 
     def release(self):
         self.released = True
+
+
+class LiveStartupTest(unittest.TestCase):
+    def test_corrupt_inswapper_stops_live_before_opening_camera(self):
+        from modules import onnx_optimize
+        from modules.processors.frame import face_swapper
+
+        window = Mock(_camera_indices=[0])
+        window.cb_camera.currentIndex.return_value = 0
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory) / "inswapper_128.onnx"
+            model.write_bytes(b"\x0a\x05abc")
+            with patch.object(modules.globals, "source_path", "source.jpg"), \
+                 patch.object(modules.globals, "map_faces", False), \
+                 patch.object(modules.face_analyser, "get_face_analyser"), \
+                 patch.object(face_swapper, "FACE_SWAPPER", None), \
+                 patch.object(face_swapper, "models_dir", directory), \
+                 patch.object(face_swapper, "IS_APPLE_SILICON", True), \
+                 patch.object(onnx_optimize, "IS_APPLE_SILICON", True), \
+                 patch.object(face_swapper, "update_status") as status, \
+                 patch.object(ui, "_open_webcam_preview") as preview:
+                ui.MainWindow._on_live(window)
+
+            preview.assert_not_called()
+            self.assertIn(model.name, status.call_args.args[0])
+            self.assertIn("download", status.call_args.args[0].lower())
 
 
 class CloseEventShutdownTest(unittest.TestCase):
