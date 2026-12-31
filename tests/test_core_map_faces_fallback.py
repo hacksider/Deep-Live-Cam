@@ -47,6 +47,7 @@ def _patched_core_import_stubs(calls, pipe_result=False):
             init=lambda *_args, **_kwargs: types.SimpleNamespace(mainloop=lambda: None),
         ),
         "modules.processors.frame.core": types.SimpleNamespace(
+            release_cuda_cache=lambda: None,
             get_frame_processors_modules=lambda _names: [Processor()],
             process_video_in_memory=lambda *_args, **_kwargs: calls.append(("pipe",))
             or pipe_result,
