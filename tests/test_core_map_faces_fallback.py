@@ -136,6 +136,20 @@ class MapFacesFallbackTests(unittest.TestCase):
         self.assertNotIn(("extract_frames", "target.mp4"), calls)
         self.assertNotIn(("process_video", "source.jpg", ("target.mp4/0001.png",)), calls)
 
+    def test_failed_final_write_only_mentions_audio_when_it_is_kept(self):
+        for keep_audio in (True, False):
+            with self.subTest(keep_audio=keep_audio), _patched_core_import_stubs([], pipe_result=True) as core:
+                _configure_video_run(core, map_faces=False)
+                core.modules.globals.keep_audio = keep_audio
+
+                with patch.object(core.os.path, "isfile", return_value=True), \
+                        patch.object(core, "update_status") as update_status:
+                    core.start()
+
+                message = update_status.call_args.args[0]
+                self.assertIn("Video saved, but", message)
+                self.assertEqual("audio" in message, keep_audio)
+
 
 if __name__ == "__main__":
     unittest.main()

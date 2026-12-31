@@ -327,7 +327,8 @@ def start() -> None:
     total_time = time.time() - start_time
     output_written = is_video(modules.globals.target_path) and modules.globals.output_path and os.path.isfile(modules.globals.output_path)
     if output_written and not finalized:
-        update_status('Video saved, but the source audio could not be added. See the console for the FFmpeg error.')
+        problem = 'the source audio could not be added' if modules.globals.keep_audio else 'the final step failed'
+        update_status(f'Video saved, but {problem}. See the console for the FFmpeg error.')
     elif output_written:
         update_status(f'Video processing succeeded! Total time: {total_time:.2f}s')
     else:
