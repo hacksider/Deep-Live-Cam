@@ -271,6 +271,7 @@ def _run_pipe_pipeline(
     encoder_options: List[str],
 ) -> bool:
     """Run the FFmpeg-pipe read → process → encode pipeline once."""
+    from modules.utilities import get_ffmpeg_passthrough_args
 
     # --- Reader: decode source video to raw BGR24 on stdout ---
     # The fps filter resamples variable-frame-rate sources to a constant rate
@@ -281,7 +282,7 @@ def _run_pipe_pipeline(
         '-i', target_path,
         '-vf', f'fps={fps_str}',
         # Don't pad a late-starting video track with copies of its first frame.
-        '-vsync', '0',
+        *get_ffmpeg_passthrough_args(),
         '-f', 'rawvideo',
         '-pix_fmt', 'bgr24',
         '-v', 'error',

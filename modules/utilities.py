@@ -1,3 +1,4 @@
+from functools import lru_cache
 import glob
 import mimetypes
 import os
@@ -5,7 +6,7 @@ import shutil
 import subprocess
 import urllib
 from pathlib import Path
-from typing import List, Any
+from typing import List, Any, Tuple
 from tqdm import tqdm
 
 import modules.globals
@@ -168,6 +169,33 @@ def get_start_times(target_path: str):
     return timeline, video
 
 
+@lru_cache(maxsize=1)
+def _probe_ffmpeg_passthrough_args() -> Tuple[str, str]:
+    # lru_cache does not keep exceptions, so a failed probe is tried again
+    output = subprocess.check_output(
+        ["ffmpeg", "-hide_banner", "-h", "full"],
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if "-fps_mode" in output:
+        return ("-fps_mode", "passthrough")
+    return ("-vsync", "0")
+
+
+def get_ffmpeg_passthrough_args() -> Tuple[str, str]:
+    """Return the FFmpeg option pair that disables frame duplication/dropping.
+
+    FFmpeg 9.0 removed -vsync in favor of -fps_mode, while FFmpeg < 5.1 only
+    supports -vsync. The first successful probe is reused; if FFmpeg cannot
+    be run, fall back to the newer option and probe again next time.
+    """
+    try:
+        return _probe_ffmpeg_passthrough_args()
+    except (OSError, subprocess.SubprocessError):
+        return ("-fps_mode", "passthrough")
+
+
 def extract_frames(target_path: str, fps_str: str = None) -> None:
     """Extract frames as a constant-frame-rate image sequence.
 
@@ -190,7 +218,7 @@ def extract_frames(target_path: str, fps_str: str = None) -> None:
             "-vf", f"fps={target_fps},format=rgb24",
             # Without this, a video track that starts after the audio is
             # padded with copies of its first frame back to time 0.
-            "-vsync", "0",
+            *get_ffmpeg_passthrough_args(),
             os.path.join(temp_directory_path, "%04d.png"),
         ]
     )
