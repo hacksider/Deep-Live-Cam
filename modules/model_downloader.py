@@ -65,7 +65,18 @@ def expected_size(name: str) -> Optional[int]:
 
 def is_present(name: str, dest_dir: Optional[str] = None) -> bool:
     path = local_path(name, dest_dir)
-    return os.path.isfile(path) and os.path.getsize(path) > 0
+    if not os.path.isfile(path):
+        return False
+    size = os.path.getsize(path)
+    expected = expected_size(name)
+    if expected is not None:
+        # A smaller file is a truncated download (e.g. an interrupted
+        # conditional_download, which writes straight to the final path);
+        # report it missing so ensure_model() downloads it again instead of
+        # handing ONNX Runtime a corrupt model on every run. A larger file
+        # is left alone: it may be a user's own replacement model.
+        return size >= expected
+    return size > 0
 
 
 def _download(name: str, url: str, target: str, size: Optional[int]) -> bool:
@@ -152,10 +163,25 @@ def ensure_model(
     return None
 
 
-def ensure_any(names: List[str]) -> Optional[str]:
+def first_present(
+    names: List[str], dest_dir: Optional[str] = None
+) -> Optional[str]:
+    """Path of the first variant that is actually present, else None.
+
+    A truncated preferred variant is skipped, so callers that load the
+    returned path never pick it over a valid alternate that merely
+    exists on disk.
+    """
     for name in names:
-        if is_present(name):
-            return local_path(name)
+        if is_present(name, dest_dir):
+            return local_path(name, dest_dir)
+    return None
+
+
+def ensure_any(names: List[str]) -> Optional[str]:
+    present = first_present(names)
+    if present is not None:
+        return present
     for name in names:
         path = ensure_model(name)
         if path is not None:
