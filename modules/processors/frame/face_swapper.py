@@ -25,6 +25,7 @@ from collections import deque
 import time
 
 FACE_SWAPPER = None
+FACE_SWAPPER_COREML_UNITS: Optional[str] = None  # what FACE_SWAPPER was loaded with
 THREAD_LOCK = threading.Lock()
 NAME = "DLC.FACE-SWAPPER"
 
@@ -279,11 +280,25 @@ def pre_start() -> bool:
     return True
 
 
+def _coreml_compute_units() -> Optional[str]:
+    """CoreML compute units for the swap model, or None when CoreML is unused.
+
+    While the webcam is open, sharing the Neural Engine more than doubles swap
+    time, so live mode stays on CPU + GPU. Video export has no camera to compete
+    with and overlaps swapping with detection on the GPU, so ALL is faster there.
+    """
+    if not IS_APPLE_SILICON or "CoreMLExecutionProvider" not in modules.globals.execution_providers:
+        return None
+    return "CPUAndGPU" if modules.globals.webcam_preview_running else "ALL"
+
+
 def get_face_swapper() -> Any:
-    global FACE_SWAPPER
+    global FACE_SWAPPER, FACE_SWAPPER_COREML_UNITS
 
     with THREAD_LOCK:
-        if FACE_SWAPPER is None:
+        coreml_units = _coreml_compute_units()
+        # Compute units are fixed per session: reload when live mode starts or ends.
+        if FACE_SWAPPER is None or FACE_SWAPPER_COREML_UNITS != coreml_units:
             # Prefer FP16 on GPUs with Tensor Cores (Turing+) — half the
             # memory bandwidth, faster inference.  Fall back to FP32 for
             # older GPUs (e.g. GTX 16xx) where FP16 can produce NaN.
@@ -302,8 +317,8 @@ def get_face_swapper() -> Any:
                     update_status(f"No inswapper model found in {models_dir}.", NAME)
                     return None
             # On Apple Silicon, rewrite Pad(reflect) → Slice+Concat so
-            # CoreML can run the entire model in a single partition on
-            # the Neural Engine instead of bouncing between CPU and ANE.
+            # CoreML can run the entire model in a single partition
+            # instead of bouncing between CoreML and the CPU provider.
             if IS_APPLE_SILICON:
                 from modules.onnx_optimize import optimize_for_coreml
                 model_path = optimize_for_coreml(model_path)
@@ -318,7 +333,7 @@ def get_face_swapper() -> Any:
                             "CoreMLExecutionProvider",
                             {
                                 "ModelFormat": "MLProgram",
-                                "MLComputeUnits": "ALL",  # Use Neural Engine + GPU + CPU
+                                "MLComputeUnits": coreml_units,
                                 "SpecializationStrategy": "FastPrediction",
                                 "AllowLowPrecisionAccumulationOnGPU": 1,
                                 "EnableOnSubgraphs": 1,
@@ -343,6 +358,7 @@ def get_face_swapper() -> Any:
                     for p in providers_config
                 ):
                     _init_cuda_graph_session(model_path, FACE_SWAPPER)
+                FACE_SWAPPER_COREML_UNITS = coreml_units
                 update_status("Face swapper model loaded successfully.", NAME)
             except Exception as e:
                 update_status(f"Error loading face swapper model: {e}", NAME)

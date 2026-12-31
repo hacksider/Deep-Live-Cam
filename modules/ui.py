@@ -1104,6 +1104,8 @@ class MainWindow(QMainWindow):
             from modules.face_analyser import get_face_analyser
             from modules.processors.frame.face_swapper import get_face_swapper
             get_face_analyser()
+            # Set before loading so the swap model is loaded for live mode.
+            modules.globals.webcam_preview_running = True
             get_face_swapper()
             _open_webcam_preview(camera_index)
         else:
@@ -1453,6 +1455,7 @@ class WebcamPreviewWindow(QWidget):
         self._image_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout.addWidget(self._image_label, 1)
 
+        modules.globals.webcam_preview_running = True
         self._cap = VideoCapturer(camera_index)
         req_w, req_h = modules.globals.capture_resolution
         if not self._cap.start(req_w, req_h, 60):
@@ -1532,6 +1535,7 @@ class WebcamPreviewWindow(QWidget):
                 cap.release()
             except Exception:
                 pass
+        modules.globals.webcam_preview_running = False
         global _WEBCAM_PREVIEW
         if _WEBCAM_PREVIEW is self:
             _WEBCAM_PREVIEW = None
