@@ -318,7 +318,9 @@ def get_unique_faces_from_target_video() -> Any:
         clean_temp(modules.globals.target_path)
         create_temp(modules.globals.target_path)
         print('Extracting frames...')
-        extract_frames(modules.globals.target_path)
+        if not extract_frames(modules.globals.target_path):
+            # Frames from an earlier run may still be in the folder.
+            return None
 
         temp_frame_paths = get_temp_frame_paths(modules.globals.target_path)
 

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import importlib
+import os
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -40,6 +42,51 @@ def _load_utilities_module():
         sys.modules.pop("modules", None)
         sys.modules.pop("modules.utilities", None)
         return importlib.import_module("modules.utilities")
+
+
+class _TempFolder:
+    """A real temp-frame folder; get_temp_directory_path points at it."""
+
+    def __init__(self, utilities):
+        self._dir = tempfile.TemporaryDirectory()
+        self.path = self._dir.name
+        self._patch = mock.patch.object(utilities, "get_temp_directory_path", return_value=self.path)
+
+    def __enter__(self):
+        self._patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._patch.stop()
+        self._dir.cleanup()
+
+    def file(self, name, data=b"x"):
+        with open(os.path.join(self.path, name), "wb") as handle:
+            handle.write(data)
+
+    def read(self, name):
+        with open(os.path.join(self.path, name), "rb") as handle:
+            return handle.read()
+
+    def listing(self):
+        return sorted(os.listdir(self.path))
+
+    def case_insensitive(self):
+        self.file("case-probe")
+        try:
+            return os.path.exists(os.path.join(self.path, "CASE-PROBE"))
+        finally:
+            os.remove(os.path.join(self.path, "case-probe"))
+
+    def symlink(self, name, target, test):
+        try:
+            os.symlink(target, os.path.join(self.path, name))
+        except (OSError, NotImplementedError) as error:
+            test.skipTest(f"cannot create symbolic links here: {error}")
+
+
+def _names(paths):
+    return sorted(os.path.basename(path) for path in paths)
 
 
 class DetectFpsTests(unittest.TestCase):
@@ -324,17 +371,164 @@ class ExtractFramesTests(unittest.TestCase):
 
     def test_only_the_generated_sequence_is_cleaned_up(self) -> None:
         utilities = _load_utilities_module()
-        present = ["tmp/0001.png", "tmp/notes.png", "tmp/123.png", "tmp/0002.PNG", "tmp/12345.png"]
 
-        with mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
-                mock.patch.object(utilities, "get_temp_frame_paths", return_value=present), \
-                mock.patch.object(utilities.os, "remove") as remove, \
-                mock.patch.object(utilities, "run_ffmpeg"):
-            utilities.extract_frames("demo.mp4", "25/1")
+        with _TempFolder(utilities) as folder, mock.patch.object(utilities, "run_ffmpeg", return_value=True):
+            for name in ("0001.png", "0010.png", "notes.png", "0000.png", "00001.png", "123.png", "10000.png"):
+                folder.file(name, name.encode())
+            self.assertTrue(utilities.extract_frames("demo.mp4", "25/1"))
+            self.assertEqual(folder.listing(), ["0000.png", "00001.png", "123.png", "notes.png"])
+            self.assertEqual(folder.read("0000.png"), b"0000.png")
 
-        self.assertEqual([c.args[0] for c in remove.call_args_list],
-                         ["tmp/0001.png", "tmp/0002.PNG", "tmp/12345.png"])
+    def test_result_of_ffmpeg_is_returned(self) -> None:
+        utilities = _load_utilities_module()
 
+        with _TempFolder(utilities):
+            for result in (True, False):
+                with mock.patch.object(utilities, "run_ffmpeg", return_value=result):
+                    self.assertIs(utilities.extract_frames("demo.mp4", "25/1"), result)
+
+    def _assert_blocked(self, utilities, folder, untouched):
+        with mock.patch.object(utilities, "run_ffmpeg") as run:
+            self.assertFalse(utilities.extract_frames("demo.mp4", "25/1"))
+        run.assert_not_called()
+        self.assertEqual(folder.listing(), untouched)
+
+    def test_directory_with_a_frame_name_stops_extraction_untouched(self) -> None:
+        utilities = _load_utilities_module()
+
+        for name in ("0005.png", "0011.png"):  # inside and just past a 10-frame sequence
+            with _TempFolder(utilities) as folder:
+                folder.file("0001.png", b"stale")
+                os.mkdir(os.path.join(folder.path, name))
+                folder.file(os.path.join(name, "keep.txt"))
+                self._assert_blocked(utilities, folder, sorted(["0001.png", name]))
+                self.assertEqual(folder.read("0001.png"), b"stale")
+                self.assertTrue(os.path.isfile(os.path.join(folder.path, name, "keep.txt")))
+                self.assertEqual(utilities.get_temp_frame_paths("demo.mp4"),
+                                 [os.path.join(folder.path, "0001.png")])
+
+    def test_uppercase_directory_blocks_only_where_it_is_the_frame_path(self) -> None:
+        utilities = _load_utilities_module()
+
+        with _TempFolder(utilities) as folder:
+            os.mkdir(os.path.join(folder.path, "0011.PNG"))
+            if folder.case_insensitive():
+                self._assert_blocked(utilities, folder, ["0011.PNG"])
+            else:
+                with mock.patch.object(utilities, "run_ffmpeg", return_value=True):
+                    self.assertTrue(utilities.extract_frames("demo.mp4", "25/1"))
+                self.assertEqual(folder.listing(), ["0011.PNG"])
+            self.assertEqual(utilities.get_temp_frame_paths("demo.mp4"), [])
+
+    def test_symbolic_links_with_a_frame_name_are_left_alone(self) -> None:
+        utilities = _load_utilities_module()
+
+        with tempfile.TemporaryDirectory() as elsewhere:
+            target = os.path.join(elsewhere, "picture.png")
+            with open(target, "wb") as handle:
+                handle.write(b"target")
+            for name in ("0011.png", "0011.PNG", "0005.png"):
+                with _TempFolder(utilities) as folder:
+                    folder.symlink(name, target, self)
+                    if name.endswith(".PNG") and not folder.case_insensitive():
+                        continue  # a separate name there: FFmpeg never uses it
+                    self._assert_blocked(utilities, folder, [name])
+                    self.assertEqual(utilities.get_temp_frame_paths("demo.mp4"), [])
+                    self.assertTrue(os.path.islink(os.path.join(folder.path, name)))
+                with open(target, "rb") as handle:
+                    self.assertEqual(handle.read(), b"target")
+
+    def test_dangling_symbolic_link_creates_nothing(self) -> None:
+        utilities = _load_utilities_module()
+
+        with tempfile.TemporaryDirectory() as elsewhere:
+            target = os.path.join(elsewhere, "missing.png")
+            with _TempFolder(utilities) as folder:
+                folder.symlink("0005.png", target, self)
+                self._assert_blocked(utilities, folder, ["0005.png"])
+            self.assertFalse(os.path.lexists(target))
+
+
+class FramePathTests(unittest.TestCase):
+    def test_generated_names(self) -> None:
+        utilities = _load_utilities_module()
+        # 0002.PNG: on Windows this is the same file FFmpeg writes frame 2 into.
+        for name in ("0001.png", "0010.png", "9999.png", "10000.png", "123456.png", "0002.PNG"):
+            self.assertTrue(utilities.is_generated_frame(f"tmp/{name}"), name)
+
+    def test_names_the_exporter_never_writes(self) -> None:
+        utilities = _load_utilities_module()
+        for name in ("notes.png", "0000.png", "00001.png", "123.png",
+                     "0001.jpg", "0001_copy.png", "010000.png", "\u00b2.png", "000\u00b2.png"):
+            self.assertFalse(utilities.is_generated_frame(f"tmp/{name}"), name)
+
+    def test_frame_paths_skip_other_pngs(self) -> None:
+        utilities = _load_utilities_module()
+
+        with _TempFolder(utilities) as folder:
+            for name in ("0001.png", "notes.png", "0002.png", "00001.png", "0000.png", "notes.txt"):
+                folder.file(name)
+            self.assertEqual(_names(utilities.get_temp_frame_paths("demo.mp4")), ["0001.png", "0002.png"])
+
+    def test_uppercase_extension_counts_only_when_it_is_the_frame_file(self) -> None:
+        utilities = _load_utilities_module()
+
+        with _TempFolder(utilities) as folder:
+            folder.file("0001.png")
+            folder.file("0002.PNG")
+            frames = _names(utilities.get_temp_frame_paths("demo.mp4"))
+            if folder.case_insensitive():  # Windows, macOS: FFmpeg writes frame 2 into 0002.PNG
+                self.assertEqual(frames, ["0001.png", "0002.PNG"])
+            else:
+                self.assertEqual(frames, ["0001.png"])
+
+    def test_uppercase_twin_on_a_case_sensitive_file_system_is_not_a_frame(self) -> None:
+        utilities = _load_utilities_module()
+        real_lstat = os.lstat
+
+        def case_sensitive_lstat(path, *args, **kwargs):
+            if path.endswith("0002.png"):
+                raise FileNotFoundError(path)
+            return real_lstat(path, *args, **kwargs)
+
+        with _TempFolder(utilities) as folder, \
+                mock.patch.object(utilities.os, "lstat", side_effect=case_sensitive_lstat):
+            folder.file("0002.PNG")
+            self.assertEqual(utilities.get_temp_frame_paths("demo.mp4"), [])
+            self.assertEqual(utilities.get_frame_name_collisions("demo.mp4"), [])
+
+    def test_missing_folder_has_no_frames(self) -> None:
+        utilities = _load_utilities_module()
+        missing = os.path.join("no", "such", "dir")
+
+        with mock.patch.object(utilities, "get_temp_directory_path", return_value=missing):
+            self.assertEqual(utilities.get_temp_frame_paths("demo.mp4"), [])
+            self.assertEqual(utilities.get_frame_name_collisions("demo.mp4"), [])
+
+
+class CreateVideoTests(unittest.TestCase):
+    def test_frame_sequence_is_read_from_frame_1(self) -> None:
+        utilities = _load_utilities_module()
+        calls = []
+
+        def fake_run(args):
+            calls.append(args)
+            return False  # fail the hardware encode so the fallback is built too
+
+        fake_modules = types.SimpleNamespace(globals=types.SimpleNamespace(
+            execution_providers=["CUDAExecutionProvider"], video_encoder="libx264", video_quality=18))
+        with mock.patch.object(utilities, "modules", fake_modules), \
+                mock.patch.object(utilities, "get_temp_directory_path", return_value="tmp"), \
+                mock.patch.object(utilities, "get_temp_output_path", return_value="tmp/temp.mp4"), \
+                mock.patch.object(utilities, "run_ffmpeg", side_effect=fake_run):
+            utilities.create_video("demo.mp4", 25.0, "25/1")
+
+        self.assertEqual(len(calls), 2)
+        for args in calls:
+            pattern = args.index("-i") + 1
+            self.assertTrue(args[pattern].endswith("%04d.png"))
+            self.assertEqual(args[args.index("-start_number") + 1], "1")
+            self.assertLess(args.index("-start_number"), args.index("-i"))
 
 if __name__ == "__main__":
     unittest.main()
