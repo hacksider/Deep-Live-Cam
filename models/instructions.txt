@@ -3,4 +3,5 @@ just put the models in this folder -
 https://huggingface.co/hacksider/deep-live-cam/resolve/main/inswapper_128.onnx?download=true
 https://huggingface.co/hacksider/deep-live-cam/resolve/main/inswapper_128_fp16.onnx?download=true
 (If both inswapper files are present, CUDA selects inswapper_128_fp16.onnx and non-CUDA selects inswapper_128.onnx; if only one is present, the loader falls back to whichever file exists.)
+(FP16 troubleshooting: some GPUs may produce NaN values during FP16 inference even when CUDA is available, and the app does not auto-switch to FP32. To force FP32, keep inswapper_128.onnx in this folder, move or rename inswapper_128_fp16.onnx, and restart the application.)
 https://huggingface.co/hacksider/deep-live-cam/resolve/main/gfpgan-1024.onnx?download=true

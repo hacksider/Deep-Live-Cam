@@ -163,6 +163,10 @@ When both files are present, the loader picks `inswapper_128_fp16.onnx` if CUDA 
 
 Place these files in the "**models**" folder.
 
+**FP16 compatibility and troubleshooting**
+
+Some GPUs may produce NaN (Not a Number) values during FP16 inference, even when CUDA is available. If you encounter this issue, download and place the FP32 model (`inswapper_128.onnx`) in the `models` directory, move or rename `inswapper_128_fp16.onnx` so it is not selected automatically, and restart the application. The application does not automatically fall back to FP32 when FP16 inference produces NaN values.
+
 **4. Install Dependencies**
 
 We highly recommend using a `venv` to avoid issues.
