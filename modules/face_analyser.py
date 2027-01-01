@@ -185,6 +185,8 @@ def get_one_face(frame: Frame, faces: Any = None) -> Any:
 
 
 def get_many_faces(frame: Frame) -> Any:
+    if frame is None:
+        return None
     try:
         if _is_dml():
             with modules.globals.dml_lock:
@@ -289,6 +291,8 @@ def get_unique_faces_from_target_image() -> Any:
     try:
         modules.globals.source_target_map = []
         target_frame = imread_unicode(modules.globals.target_path)
+        if target_frame is None:
+            return None
         many_faces = get_many_faces(target_frame)
         if many_faces is None:
             return None
@@ -325,6 +329,8 @@ def get_unique_faces_from_target_video() -> Any:
         i = 0
         for temp_frame_path in tqdm(temp_frame_paths, desc="Extracting face embeddings from frames"):
             temp_frame = imread_unicode(temp_frame_path)
+            if temp_frame is None:
+                continue
             many_faces = get_many_faces(temp_frame)
             if many_faces is None:
                 continue
@@ -381,6 +387,8 @@ def default_target_face():
         x_min, y_min, x_max, y_max = best_face['bbox']
 
         target_frame = imread_unicode(best_frame['location'])
+        if target_frame is None:
+            continue
         map['target'] = {
                         'cv2' : target_frame[int(y_min):int(y_max), int(x_min):int(x_max)],
                         'face' : best_face
@@ -397,6 +405,8 @@ def dump_faces(centroids: Any, frame_face_embeddings: list):
 
         for frame in tqdm(frame_face_embeddings, desc=f"Copying faces to temp/./{i}"):
             temp_frame = imread_unicode(frame['location'])
+            if temp_frame is None:
+                continue
 
             j = 0
             for face in frame['faces']:
