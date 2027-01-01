@@ -367,32 +367,27 @@ def get_unique_faces_from_target_video() -> Any:
 
 def default_target_face():
     for map in modules.globals.source_target_map:
-        best_face = None
-        best_frame = None
-        for frame in map['target_faces_in_frame']:
-            if len(frame['faces']) > 0:
-                best_face = frame['faces'][0]
-                best_frame = frame
-                break
-
-        if best_face is None:
-            continue  # No faces detected in this cluster — skip
-
+        candidates = []
         for frame in map['target_faces_in_frame']:
             for face in frame['faces']:
-                if face['det_score'] > best_face['det_score']:
-                    best_face = face
-                    best_frame = frame
+                candidates.append((face['det_score'], face, frame))
 
-        x_min, y_min, x_max, y_max = best_face['bbox']
+        if not candidates:
+            continue  # No faces detected in this cluster — skip
 
-        target_frame = imread_unicode(best_frame['location'])
-        if target_frame is None:
-            continue
-        map['target'] = {
-                        'cv2' : target_frame[int(y_min):int(y_max), int(x_min):int(x_max)],
-                        'face' : best_face
-                        }
+        # Highest detection score first; equal scores keep the earlier face.
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for _, best_face, best_frame in candidates:
+            x_min, y_min, x_max, y_max = best_face['bbox']
+
+            target_frame = imread_unicode(best_frame['location'])
+            if target_frame is None:
+                continue
+            map['target'] = {
+                            'cv2' : target_frame[int(y_min):int(y_max), int(x_min):int(x_max)],
+                            'face' : best_face
+                            }
+            break
 
 
 def dump_faces(centroids: Any, frame_face_embeddings: list):

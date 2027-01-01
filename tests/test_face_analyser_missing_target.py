@@ -135,6 +135,41 @@ class MissingTargetTests(unittest.TestCase):
             self.assertEqual(len(maps), 1)
             self.assertIn("target", maps[0])
 
+    def test_video_default_target_falls_back_when_best_frame_unreadable(self):
+        frame1 = _FakeFrame()
+        frame2 = _FakeFrame()
+        faces_by_frame = {
+            id(frame1): [_FakeFace(bbox=(0, 0, 5, 5), det_score=0.5)],
+            id(frame2): [_FakeFace(bbox=(0, 0, 9, 9), det_score=0.9)],
+        }
+        read_counts = {"frame1.png": 0, "frame2.png": 0}
+
+        def fake_imread(path, *_args, **_kwargs):
+            read_counts[path] += 1
+            if path == "frame2.png" and read_counts[path] > 1:
+                return None  # best frame cannot be re-read by default_target_face
+            return frame1 if path == "frame1.png" else frame2
+
+        def fake_many_faces(frame):
+            return faces_by_frame[id(frame)]
+
+        with _patched_face_analyser(
+            frame_paths=["frame1.png", "frame2.png"]
+        ) as fa:
+            fa.modules.globals.target_path = "target.mp4"
+            fa.modules.globals.source_target_map = []
+
+            with patch.object(fa, "imread_unicode", side_effect=fake_imread), patch.object(
+                fa, "get_many_faces", side_effect=fake_many_faces
+            ):
+                result = fa.get_unique_faces_from_target_video()
+
+            self.assertIsNone(result)
+            maps = fa.modules.globals.source_target_map
+            self.assertEqual(len(maps), 1)
+            self.assertIn("target", maps[0])
+            self.assertEqual(maps[0]["target"]["face"]["det_score"], 0.5)
+
     def test_video_path_all_frames_unreadable_returns_none(self):
         with _patched_face_analyser(
             frame_paths=["frame1.png", "frame2.png"]
