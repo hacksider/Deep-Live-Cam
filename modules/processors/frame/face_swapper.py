@@ -377,16 +377,19 @@ def _get_soft_alpha(size: int) -> np.ndarray:
     the feather radius scales naturally with the affine transform.
     """
     if _paste_cache['alpha_size'] != size:
-        # Elliptical (not square) template — matches the gumroad edition's
-        # _create_elliptical_mask. A full/eroded square leaves the aligned
-        # crop's corners near-opaque, so the swapped square's straight edges
-        # show as a visible box on the face. An ellipse (axes 0.44*size) zeroes
-        # the corners and the heavy blur feathers smoothly into the original.
+        # Keep the original ellipse for cheek and jaw coverage.
         center = (size // 2, size // 2)
         axes = (int(size * 0.44), int(size * 0.44))
         mask = np.zeros((size, size), dtype=np.uint8)
         cv2.ellipse(mask, center, axes, 0, 0, 360, 255, -1)
         mask = cv2.GaussianBlur(mask, (31, 31), 12)
+
+        # The blur reaches the square crop boundary. Fade to zero over the
+        # outer 8 pixels at 128x128 so the inverse warp has no visible seam.
+        coords = np.arange(size, dtype=np.float32)
+        distance = np.minimum(coords, coords[::-1])
+        t = np.minimum(np.minimum.outer(distance, distance) / (size / 16), 1.0)
+        mask = np.rint(mask * (t * t * (3 - 2 * t))).astype(np.uint8)
         _paste_cache['soft_alpha'] = mask  # uint8 [0, 255] — blended via cv2 SIMD ops
         _paste_cache['alpha_size'] = size
     return _paste_cache['soft_alpha']
