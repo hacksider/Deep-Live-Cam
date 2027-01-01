@@ -3,13 +3,15 @@ from pathlib import Path
 
 class LanguageManager:
     def __init__(self, default_language="en"):
-        self.current_language = default_language
+        self.current_language = "en"
         self.translations = {}
         self.load_language(default_language)
 
     def load_language(self, language_code) -> bool:
         """load language file"""
         if language_code == "en":
+            self.translations = {}
+            self.current_language = "en"
             return True
         try:
             file_path = Path(__file__).parent.parent / f"locales/{language_code}.json"
@@ -23,4 +25,4 @@ class LanguageManager:
 
     def _(self, key, default=None) -> str:
         """get translate text"""
-        return self.translations.get(key, default if default else key)
+        return self.translations.get(key, default if default is not None else key)
