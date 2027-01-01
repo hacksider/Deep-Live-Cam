@@ -161,9 +161,15 @@ cd Deep-Live-Cam
 **3. Download the Models**
 
 1. [gfpgan-1024.onnx](https://huggingface.co/hacksider/deep-live-cam/resolve/main/gfpgan-1024.onnx)
-2. [inswapper\_128\_fp16.onnx](https://huggingface.co/hacksider/deep-live-cam/resolve/main/inswapper_128_fp16.onnx)
+2. [inswapper\_128.onnx](https://huggingface.co/hacksider/deep-live-cam/resolve/main/inswapper_128.onnx) or [inswapper\_128\_fp16.onnx](https://huggingface.co/hacksider/deep-live-cam/resolve/main/inswapper_128_fp16.onnx)
+
+When both files are present, the loader picks `inswapper_128_fp16.onnx` if CUDA is available and `inswapper_128.onnx` otherwise (it checks CUDA availability rather than GPU FP16 support). If only one of the two files is present, the loader falls back to whichever file exists.
 
 Place these files in the "**models**" folder.
+
+**FP16 compatibility and troubleshooting**
+
+Some GPUs may produce NaN (Not a Number) values during FP16 inference, even when CUDA is available. If you encounter this issue, download and place the FP32 model (`inswapper_128.onnx`) in the `models` directory, move or rename `inswapper_128_fp16.onnx` so it is not selected automatically, and restart the application. The application does not automatically fall back to FP32 when FP16 inference produces NaN values.
 
 **4. Install Dependencies**
 
