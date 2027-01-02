@@ -2,7 +2,10 @@
 import importlib.util
 import json
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from unittest.mock import mock_open, patch
 
 
 ROOT_DIR = Path(__file__).parent.parent
@@ -40,6 +43,31 @@ class LanguageManagerTest(unittest.TestCase):
         self.assertEqual(manager.current_language, "en")
         self.assertEqual(manager.translations, {})
         self.assertEqual(manager._(self.sample_key), self.sample_key)
+
+    def test_overlapping_language_loads_leave_a_matching_catalog(self):
+        manager = LanguageManager()
+        closing, resume = Event(), Event()
+        source = mock_open(read_data='{"Preview": "sample translation"}')
+
+        def pause_before_close(*_):
+            closing.set()
+            if not resume.wait(5):
+                raise TimeoutError("English reset did not finish")
+
+        source.return_value.__exit__.side_effect = pause_before_close
+        with patch("builtins.open", source), ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(manager.load_language, "sample")
+            try:
+                self.assertTrue(closing.wait(5))
+                self.assertTrue(manager.load_language("en"))
+            finally:
+                resume.set()
+            self.assertTrue(pending.result(timeout=5))
+
+        self.assertIn(
+            (manager.current_language, manager.translations),
+            [("en", {}), ("sample", {"Preview": "sample translation"})],
+        )
 
     def test_unknown_default_language_falls_back_to_english(self):
         manager = LanguageManager("nonexistent-locale")
